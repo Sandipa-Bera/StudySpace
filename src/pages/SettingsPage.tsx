@@ -1,22 +1,97 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { LogOut, Palette, User, Sliders } from 'lucide-react';
+import { LogOut, Palette, User, Sparkles, Check, RotateCcw } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
 import { useTheme } from '../hooks/useTheme';
 import { themes } from '../themes';
+import {
+  BACKGROUND_PRESETS,
+  getBackgroundPreset,
+  type AppSectionKey,
+  type BackgroundCategory,
+} from '../themes/backgrounds';
+
+const SECTION_TARGETS: { key: AppSectionKey; label: string }[] = [
+  { key: 'global', label: 'Whole Website' },
+  { key: 'home', label: 'Home' },
+  { key: 'journal', label: 'Journal' },
+  { key: 'letters', label: 'Letters' },
+  { key: 'bucket', label: 'Bucket List' },
+];
+
+const CATEGORIES: ('All' | BackgroundCategory)[] = [
+  'All',
+  'Paper & Cream',
+  'Soft Pastels',
+  'Floral',
+  'Stars, Clouds & Doodles',
+  'Scrapbook',
+  'Cozy Seasonal',
+  'Minimalist',
+];
 
 export function SettingsPage() {
   const { user, signOut } = useAuth();
   const { showToast } = useToast();
-  const { theme, setTheme } = useTheme();
+  const {
+    theme,
+    setTheme,
+    backgroundId,
+    setBackgroundId,
+    sectionBackgrounds,
+    setSectionBackground,
+  } = useTheme();
   const navigate = useNavigate();
+
   const [signingOut, setSigningOut] = useState(false);
+  const [targetSection, setTargetSection] = useState<AppSectionKey>('global');
+  const [bgCategory, setBgCategory] = useState<'All' | BackgroundCategory>('All');
+  const [previewBgId, setPreviewBgId] = useState<string>(backgroundId);
 
   const displayName =
     (user as { user_metadata?: { display_name?: string } } | null)?.user_metadata?.display_name ||
     user?.email?.split('@')[0] ||
     'User';
+
+  const activeForTarget =
+    targetSection === 'global'
+      ? backgroundId
+      : sectionBackgrounds[targetSection] || backgroundId;
+
+  const hasSectionOverride =
+    targetSection !== 'global' && Boolean(sectionBackgrounds[targetSection]);
+
+  const previewPreset = getBackgroundPreset(previewBgId);
+
+  const filteredBackgrounds =
+    bgCategory === 'All'
+      ? BACKGROUND_PRESETS
+      : BACKGROUND_PRESETS.filter((b) => b.category === bgCategory);
+
+  const handleSelectSection = (sec: AppSectionKey) => {
+    setTargetSection(sec);
+    const currentId = sec === 'global' ? backgroundId : sectionBackgrounds[sec] || backgroundId;
+    setPreviewBgId(currentId);
+  };
+
+  const handleApplyBackground = () => {
+    if (targetSection === 'global') {
+      setBackgroundId(previewPreset.id);
+      showToast(`Applied "${previewPreset.name}" across your diary ✨`);
+    } else {
+      setSectionBackground(targetSection, previewPreset.id);
+      const secName = SECTION_TARGETS.find((s) => s.key === targetSection)?.label;
+      showToast(`Applied "${previewPreset.name}" to ${secName} ✨`);
+    }
+  };
+
+  const handleResetSection = () => {
+    if (targetSection === 'global') return;
+    setSectionBackground(targetSection, null);
+    setPreviewBgId(backgroundId);
+    showToast('Using global background for this section.');
+  };
 
   const handleSignOut = async () => {
     setSigningOut(true);
@@ -30,134 +105,197 @@ export function SettingsPage() {
   };
 
   return (
-    <div style={{ animation: 'fadeIn 0.2s ease', maxWidth: 560 }}>
-      <div className="page-header">
-        <h1 className="page-title">Settings</h1>
-        <p className="page-subtitle">Customize your StudySpace experience.</p>
-      </div>
+    <div className="ed-page-wrap ed-settings-page">
+      <header className="ed-page-intro">
+        <span className="ed-eyebrow">Preferences &amp; Stationery</span>
+        <h1 className="ed-page-title">Settings</h1>
+        <p className="ed-page-lead">
+          Choose paper textures, soft backgrounds, and color tones that feel calm to open every day.
+        </p>
+      </header>
 
-      {/* Appearance */}
-      <div className="settings-section">
-        <div className="settings-label">
-          <Palette size={14} style={{ marginRight: '0.375rem', display: 'inline-block' }} />
-          Appearance
+      {/* ── A. Background & Appearance Customization ───────────── */}
+      <section className="ed-settings-block">
+        <div className="ed-settings-heading">
+          <Sparkles size={16} />
+          <h2>Backgrounds &amp; Paper Atmosphere</h2>
         </div>
-        <div className="card">
-          <div style={{ marginBottom: '1rem' }}>
-            <div style={{ fontSize: '0.8rem', color: 'var(--text-light)', marginBottom: '0.5rem', fontWeight: 500 }}>
-              Theme
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: '0.75rem' }}>
-              {Object.values(themes).map((t) => (
+
+        {/* Target Scope: Global or Per-Section */}
+        <div className="ed-scope-bar">
+          <span className="ed-scope-label">Customize:</span>
+          <div className="ed-scope-pills">
+            {SECTION_TARGETS.map((sec) => {
+              const isOverridden = sec.key !== 'global' && Boolean(sectionBackgrounds[sec.key]);
+              return (
                 <button
-                  key={t.id}
-                  onClick={() => setTheme(t.id)}
+                  key={sec.key}
+                  type="button"
+                  className={`ed-scope-pill${targetSection === sec.key ? ' active' : ''}`}
+                  onClick={() => handleSelectSection(sec.key)}
+                >
+                  <span>{sec.label}</span>
+                  {isOverridden && <span className="ed-override-dot" title="Custom background set" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Live Interactive Preview Before Applying */}
+        <div
+          className={`ed-bg-preview-stage${previewPreset.isDark ? ' is-dark' : ''}`}
+          style={{
+            background: previewPreset.backgroundStyle,
+            backgroundSize: previewPreset.backgroundSize || 'auto',
+          }}
+        >
+          <div className="ed-preview-paper-card">
+            <div className="ed-preview-kicker">Preview • {previewPreset.category}</div>
+            <h3 className="ed-preview-title">{previewPreset.name}</h3>
+            <p className="ed-preview-sample">
+              “The afternoons feel gentler when there is a quiet place to write things down and remember them.”
+            </p>
+            <div className="ed-preview-actions">
+              <button
+                type="button"
+                className="ed-seal-btn"
+                onClick={handleApplyBackground}
+                disabled={activeForTarget === previewPreset.id && (targetSection === 'global' || hasSectionOverride)}
+              >
+                <Check size={14} />
+                <span>
+                  {activeForTarget === previewPreset.id && (targetSection === 'global' || hasSectionOverride)
+                    ? 'Currently Applied'
+                    : `Apply to ${SECTION_TARGETS.find((s) => s.key === targetSection)?.label}`}
+                </span>
+              </button>
+
+              {hasSectionOverride && (
+                <button
+                  type="button"
+                  className="ed-subtle-link-btn"
+                  onClick={handleResetSection}
+                >
+                  <RotateCcw size={13} /> Use Global
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Category Filter */}
+        <div className="ed-bg-cat-tabs" role="tablist" aria-label="Background categories">
+          {CATEGORIES.map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              className={`ed-bg-cat-tab${bgCategory === cat ? ' active' : ''}`}
+              onClick={() => setBgCategory(cat)}
+            >
+              {cat}
+            </button>
+          ))}
+        </div>
+
+        {/* Curated Swatch Gallery */}
+        <div className="ed-bg-gallery">
+          {filteredBackgrounds.map((bg) => {
+            const isPreviewing = previewBgId === bg.id;
+            const isApplied = activeForTarget === bg.id;
+
+            return (
+              <button
+                key={bg.id}
+                type="button"
+                className={`ed-bg-swatch-tile${isPreviewing ? ' previewing' : ''}${isApplied ? ' applied' : ''}`}
+                onClick={() => setPreviewBgId(bg.id)}
+              >
+                <div
+                  className="ed-bg-swatch-window"
                   style={{
-                    padding: '0.75rem',
-                    borderRadius: '8px',
-                    border: theme === t.id ? '2px solid var(--primary)' : '2px solid var(--border)',
-                    background: theme === t.id ? t.colors.background : 'transparent',
-                    cursor: 'pointer',
-                    textAlign: 'left',
-                    transition: 'all 0.12s ease',
-                  }}
-                  onMouseEnter={(e) => {
-                    if (theme !== t.id) {
-                      e.currentTarget.style.borderColor = t.colors.secondary;
-                      e.currentTarget.style.background = t.colors.background;
-                    }
-                  }}
-                  onMouseLeave={(e) => {
-                    if (theme !== t.id) {
-                      e.currentTarget.style.borderColor = 'var(--border)';
-                      e.currentTarget.style.background = 'transparent';
-                    }
+                    background: bg.backgroundStyle,
+                    backgroundSize: bg.backgroundSize || 'auto',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.25rem' }}>
-                    <div
-                      style={{
-                        width: '16px',
-                        height: '16px',
-                        borderRadius: '50%',
-                        background: t.colors.primary,
-                      }}
-                    />
-                    <span style={{ fontSize: '0.875rem', fontWeight: 500, color: 'var(--text)' }}>
-                      {t.name}
+                  {isApplied && (
+                    <span className="ed-bg-active-badge" title="Applied">
+                      <Check size={11} strokeWidth={3} />
                     </span>
-                  </div>
-                  <div style={{ fontSize: '0.75rem', color: 'var(--text-light)' }}>
-                    {theme === t.id ? '✓ Current' : ''}
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
+                  )}
+                </div>
+                <div className="ed-bg-swatch-info">
+                  <div className="ed-bg-swatch-name">{bg.name}</div>
+                  <div className="ed-bg-swatch-cat">{bg.category}</div>
+                </div>
+              </button>
+            );
+          })}
         </div>
-      </div>
+      </section>
 
-      {/* Account */}
-      <div className="settings-section">
-        <div className="settings-label">
-          <User size={14} style={{ marginRight: '0.375rem', display: 'inline-block' }} />
-          Account
+      {/* ── Accent & Ink Palette ─────────────────────────────── */}
+      <section className="ed-settings-block">
+        <div className="ed-settings-heading">
+          <Palette size={16} />
+          <h2>Ink &amp; Accent Palette</h2>
         </div>
-        <div className="card">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-            <div>
-              <div style={{ fontSize: '0.8rem', color: 'var(--text-light)', marginBottom: '0.15rem' }}>Name</div>
-              <div style={{ fontWeight: 500, color: 'var(--text)' }}>{displayName}</div>
-            </div>
-            <div className="divider" style={{ margin: '0.5rem 0' }} />
-            <div>
-              <div style={{ fontSize: '0.8rem', color: 'var(--text-light)', marginBottom: '0.15rem' }}>Email</div>
-              <div style={{ color: 'var(--text-muted)' }}>{user?.email}</div>
-            </div>
-          </div>
-        </div>
-      </div>
 
-      {/* Preferences */}
-      <div className="settings-section">
-        <div className="settings-label">
-          <Sliders size={14} style={{ marginRight: '0.375rem', display: 'inline-block' }} />
-          Preferences
+        <div className="ed-palette-grid">
+          {Object.values(themes).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTheme(t.id)}
+              className={`ed-palette-tile${theme === t.id ? ' active' : ''}`}
+              style={{ background: theme === t.id ? t.colors.background : '#FFFFFF' }}
+            >
+              <div className="ed-palette-dots">
+                <span style={{ background: t.colors.primary }} />
+                <span style={{ background: t.colors.secondary }} />
+                <span style={{ background: t.colors.accent }} />
+              </div>
+              <div className="ed-palette-name">{t.name}</div>
+              {theme === t.id && <span className="ed-palette-check">Active</span>}
+            </button>
+          ))}
         </div>
-        <div className="card">
-          <div style={{ fontSize: '0.875rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
-            Additional preferences coming soon...
-          </div>
-        </div>
-      </div>
+      </section>
 
-      {/* About */}
-      <div className="settings-section">
-        <div className="settings-label">About</div>
-        <div className="card">
-          <div style={{ fontFamily: 'Lora, serif', fontWeight: 600, color: 'var(--primary)', marginBottom: '0.375rem' }}>
-            StudySpace
+      {/* ── Account & Session ────────────────────────────────── */}
+      <section className="ed-settings-block ed-account-grid">
+        <div className="ed-paper-panel">
+          <div className="ed-settings-heading" style={{ marginBottom: '0.85rem' }}>
+            <User size={16} />
+            <h2>Account</h2>
           </div>
-          <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)', margin: 0, lineHeight: 1.6 }}>
-            Your personal study management and journaling application. Organize your subjects, 
-            chapters, topics, track progress, and write your daily journal — all in one calm space.
+          <div className="ed-account-row">
+            <span>Name</span>
+            <strong>{displayName}</strong>
+          </div>
+          <div className="ed-account-row">
+            <span>Email</span>
+            <span>{user?.email}</span>
+          </div>
+        </div>
+
+        <div className="ed-paper-panel">
+          <h3 style={{ margin: '0 0 0.4rem', fontSize: '1rem' }}>About This Space</h3>
+          <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', margin: '0 0 1rem', lineHeight: 1.6 }}>
+            A quiet personal diary for daily memories, letters to your future self and friends,
+            important dates, and dreams you hope to live.
           </p>
+          <button
+            type="button"
+            className="btn btn-danger btn-sm"
+            onClick={handleSignOut}
+            disabled={signingOut}
+          >
+            <LogOut size={14} />
+            {signingOut ? 'Signing out…' : 'Sign out'}
+          </button>
         </div>
-      </div>
-
-      {/* Sign out */}
-      <div className="settings-section">
-        <div className="settings-label">Session</div>
-        <button
-          className="btn btn-danger"
-          onClick={handleSignOut}
-          disabled={signingOut}
-          style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
-        >
-          <LogOut size={15} />
-          {signingOut ? 'Signing out…' : 'Sign out'}
-        </button>
-      </div>
+      </section>
     </div>
   );
 }

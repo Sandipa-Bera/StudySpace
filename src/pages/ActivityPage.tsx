@@ -85,6 +85,10 @@ export function ActivityPage() {
         return `Created chapter: ${entityName}`;
       case 'topic_created':
         return `Created topic: ${entityName}`;
+      case 'journal_created':
+        return `Wrote journal entry: ${entityName}`;
+      case 'journal_updated':
+        return `Updated journal entry: ${entityName}`;
       default:
         return `${activity.action_type} ${entityName}`;
     }

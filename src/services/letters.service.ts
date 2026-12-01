@@ -1,0 +1,347 @@
+import { supabase } from '../lib/supabase';
+import { deleteMediaBlob } from './journalMedia.db';
+import type {
+  FutureLetter,
+  FutureLetterForm,
+  FriendLetter,
+  FriendLetterForm,
+} from '../types';
+
+const FUTURE_CACHE_PREFIX = 'studyspace_future_letters_v1_';
+const FRIEND_CACHE_PREFIX = 'studyspace_friend_letters_v1_';
+
+function readLocal<T>(key: string): T[] {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocal<T>(key: string, items: T[]): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(items));
+  } catch (err) {
+    console.warn('[lettersService] localStorage write failed:', err);
+  }
+}
+
+function makeId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export const lettersService = {
+  // ─── Future Me Letters ────────────────────────────────────
+
+  async getFutureLetters(userId: string): Promise<FutureLetter[]> {
+    const cacheKey = `${FUTURE_CACHE_PREFIX}${userId}`;
+    const local = readLocal<FutureLetter>(cacheKey);
+
+    try {
+      const { data, error } = await supabase
+        .from('future_letters')
+        .select('*')
+        .eq('user_id', userId)
+        .order('open_date', { ascending: true });
+
+      if (!error && data) {
+        writeLocal(cacheKey, data as FutureLetter[]);
+        return data as FutureLetter[];
+      }
+    } catch {
+      // fallback to local cache
+    }
+    return local.sort((a, b) => a.open_date.localeCompare(b.open_date));
+  },
+
+  async createFutureLetter(userId: string, form: FutureLetterForm): Promise<FutureLetter> {
+    const now = new Date().toISOString();
+    const today = now.slice(0, 10);
+    const cacheKey = `${FUTURE_CACHE_PREFIX}${userId}`;
+
+    const item: FutureLetter = {
+      id: makeId('fl'),
+      user_id: userId,
+      title: form.title.trim(),
+      content: form.content,
+      written_date: today,
+      open_date: form.open_date,
+      opened_at: null,
+      created_at: now,
+      updated_at: now,
+    };
+
+    const existing = readLocal<FutureLetter>(cacheKey);
+    writeLocal(cacheKey, [item, ...existing]);
+
+    try {
+      const { data, error } = await supabase
+        .from('future_letters')
+        .insert({
+          id: item.id,
+          user_id: userId,
+          title: item.title,
+          content: item.content,
+          written_date: item.written_date,
+          open_date: item.open_date,
+          opened_at: null,
+        })
+        .select()
+        .single();
+
+      if (!error && data) {
+        return data as FutureLetter;
+      }
+    } catch {
+      // local fallback already saved
+    }
+
+    return item;
+  },
+
+  async updateFutureLetter(
+    userId: string,
+    id: string,
+    updates: Partial<FutureLetter>
+  ): Promise<FutureLetter> {
+    const cacheKey = `${FUTURE_CACHE_PREFIX}${userId}`;
+    const existing = readLocal<FutureLetter>(cacheKey);
+    const idx = existing.findIndex((l) => l.id === id);
+    const now = new Date().toISOString();
+
+    const updated: FutureLetter =
+      idx >= 0
+        ? { ...existing[idx], ...updates, updated_at: now }
+        : {
+            id,
+            user_id: userId,
+            title: updates.title || '',
+            content: updates.content || '',
+            written_date: updates.written_date || now.slice(0, 10),
+            open_date: updates.open_date || now.slice(0, 10),
+            opened_at: updates.opened_at ?? null,
+            created_at: now,
+            updated_at: now,
+          };
+
+    if (idx >= 0) {
+      existing[idx] = updated;
+      writeLocal(cacheKey, existing);
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from('future_letters')
+        .update({
+          title: updated.title,
+          content: updated.content,
+          open_date: updated.open_date,
+          opened_at: updated.opened_at,
+          updated_at: now,
+        })
+        .eq('id', id)
+        .eq('user_id', userId)
+        .select()
+        .single();
+
+      if (!error && data) {
+        return data as FutureLetter;
+      }
+    } catch {
+      // fallback saved
+    }
+
+    return updated;
+  },
+
+  async deleteFutureLetter(userId: string, id: string): Promise<void> {
+    const cacheKey = `${FUTURE_CACHE_PREFIX}${userId}`;
+    writeLocal(
+      cacheKey,
+      readLocal<FutureLetter>(cacheKey).filter((l) => l.id !== id)
+    );
+    try {
+      await supabase.from('future_letters').delete().eq('id', id).eq('user_id', userId);
+    } catch {
+      // ignore if table not present
+    }
+  },
+
+  // ─── Friend Letters ───────────────────────────────────────
+
+  async getFriendLetters(userId: string): Promise<FriendLetter[]> {
+    const cacheKey = `${FRIEND_CACHE_PREFIX}${userId}`;
+    const local = readLocal<FriendLetter>(cacheKey);
+
+    try {
+      const { data, error } = await supabase
+        .from('friend_letters')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false });
+
+      if (!error && data) {
+        // Preserve local storageKeys/urls if needed
+        const localMap = new Map(local.map((l) => [l.id, l]));
+        const merged = (data as FriendLetter[]).map((remote) => {
+          const cached = localMap.get(remote.id);
+          return {
+            ...remote,
+            photos: remote.photos?.length ? remote.photos : cached?.photos || [],
+            stickers: remote.stickers?.length ? remote.stickers : cached?.stickers || [],
+          };
+        });
+        writeLocal(cacheKey, merged);
+        return merged;
+      }
+    } catch {
+      // fallback to local
+    }
+    return local.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  },
+
+  async createFriendLetter(userId: string, form: FriendLetterForm): Promise<FriendLetter> {
+    const now = new Date().toISOString();
+    const cacheKey = `${FRIEND_CACHE_PREFIX}${userId}`;
+
+    const item: FriendLetter = {
+      id: makeId('frl'),
+      user_id: userId,
+      recipient: form.recipient.trim(),
+      sender: form.sender.trim(),
+      title: form.title.trim(),
+      content: form.content,
+      paper_style: form.paper_style || 'cream',
+      photos: form.photos,
+      stickers: form.stickers,
+      created_at: now,
+      updated_at: now,
+    };
+
+    const existing = readLocal<FriendLetter>(cacheKey);
+    writeLocal(cacheKey, [item, ...existing]);
+
+    try {
+      const compactPhotos = form.photos.map((p, idx) => ({
+        ...p,
+        order: idx,
+        url: p.storageKey ? undefined : p.url,
+      }));
+
+      const { data, error } = await supabase
+        .from('friend_letters')
+        .insert({
+          id: item.id,
+          user_id: userId,
+          recipient: item.recipient,
+          sender: item.sender,
+          title: item.title,
+          content: item.content,
+          paper_style: item.paper_style,
+          photos: compactPhotos,
+          stickers: item.stickers,
+        })
+        .select()
+        .single();
+
+      if (!error && data) {
+        return { ...(data as FriendLetter), photos: item.photos };
+      }
+    } catch {
+      // local fallback already saved
+    }
+
+    return item;
+  },
+
+  async updateFriendLetter(
+    userId: string,
+    id: string,
+    form: FriendLetterForm
+  ): Promise<FriendLetter> {
+    const now = new Date().toISOString();
+    const cacheKey = `${FRIEND_CACHE_PREFIX}${userId}`;
+    const existing = readLocal<FriendLetter>(cacheKey);
+    const idx = existing.findIndex((l) => l.id === id);
+
+    const updated: FriendLetter = {
+      id,
+      user_id: userId,
+      recipient: form.recipient.trim(),
+      sender: form.sender.trim(),
+      title: form.title.trim(),
+      content: form.content,
+      paper_style: form.paper_style || 'cream',
+      photos: form.photos,
+      stickers: form.stickers,
+      created_at: idx >= 0 ? existing[idx].created_at : now,
+      updated_at: now,
+    };
+
+    if (idx >= 0) existing[idx] = updated;
+    else existing.unshift(updated);
+    writeLocal(cacheKey, existing);
+
+    try {
+      const compactPhotos = form.photos.map((p, i) => ({
+        ...p,
+        order: i,
+        url: p.storageKey ? undefined : p.url,
+      }));
+
+      const { data, error } = await supabase
+        .from('friend_letters')
+        .update({
+          recipient: updated.recipient,
+          sender: updated.sender,
+          title: updated.title,
+          content: updated.content,
+          paper_style: updated.paper_style,
+          photos: compactPhotos,
+          stickers: updated.stickers,
+          updated_at: now,
+        })
+        .eq('id', id)
+        .eq('user_id', userId)
+        .select()
+        .single();
+
+      if (!error && data) {
+        return { ...(data as FriendLetter), photos: updated.photos };
+      }
+    } catch {
+      // local fallback saved
+    }
+
+    return updated;
+  },
+
+  async deleteFriendLetter(userId: string, id: string): Promise<void> {
+    const cacheKey = `${FRIEND_CACHE_PREFIX}${userId}`;
+    const existing = readLocal<FriendLetter>(cacheKey);
+    const target = existing.find((l) => l.id === id);
+
+    if (target?.photos?.length) {
+      await Promise.all(
+        target.photos
+          .filter((p) => Boolean(p.storageKey))
+          .map((p) => deleteMediaBlob(p.storageKey!))
+      );
+    }
+
+    writeLocal(
+      cacheKey,
+      existing.filter((l) => l.id !== id)
+    );
+
+    try {
+      await supabase.from('friend_letters').delete().eq('id', id).eq('user_id', userId);
+    } catch {
+      // ignore if table not present
+    }
+  },
+};

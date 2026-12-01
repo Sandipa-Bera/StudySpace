@@ -1,24 +1,20 @@
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
-  LayoutDashboard,
-  BookOpen,
+  Home,
   BookMarked,
-  Search,
+  Mail,
+  CalendarHeart,
   Settings,
   LogOut,
-  Timer,
-  Trophy,
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
 
 const NAV_ITEMS = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/subjects', label: 'Subjects', icon: BookOpen },
-  { to: '/ssc', label: 'SSC CGL Prep', icon: Trophy },
+  { to: '/', label: 'Home', icon: Home },
   { to: '/journal', label: 'Journal', icon: BookMarked },
-  { to: '/pomodoro', label: 'Focus Timer', icon: Timer },
-  { to: '/search', label: 'Search', icon: Search },
+  { to: '/letters', label: 'Letters', icon: Mail },
+  { to: '/bucket-list', label: 'Bucket List', icon: CalendarHeart },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
