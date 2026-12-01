@@ -1,12 +1,28 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import { themes, defaultTheme, type Theme } from '../themes';
+import {
+  BACKGROUND_PRESETS,
+  DEFAULT_BACKGROUND_ID,
+  getBackgroundPreset,
+  type AppSectionKey,
+  type BackgroundPreset,
+  type SectionBackgroundMap,
+} from '../themes/backgrounds';
 import { getUserTheme, updateUserTheme } from '../services/theme.service';
 import { useAuth } from './useAuth';
+
+const BG_STORAGE_KEY = 'studyspace-background-v1';
+const SECTION_BG_STORAGE_KEY = 'studyspace-section-backgrounds-v1';
 
 interface ThemeContextValue {
   theme: string;
   setTheme: (theme: string) => void;
   currentTheme: Theme;
+  backgroundId: string;
+  setBackgroundId: (id: string) => void;
+  sectionBackgrounds: SectionBackgroundMap;
+  setSectionBackground: (section: AppSectionKey, backgroundId: string | null) => void;
+  getBackgroundForSection: (section: AppSectionKey) => BackgroundPreset;
   loading: boolean;
 }
 
@@ -14,14 +30,29 @@ const ThemeContext = createContext<ThemeContextValue>({
   theme: defaultTheme,
   setTheme: () => {},
   currentTheme: themes[defaultTheme],
+  backgroundId: DEFAULT_BACKGROUND_ID,
+  setBackgroundId: () => {},
+  sectionBackgrounds: {},
+  setSectionBackground: () => {},
+  getBackgroundForSection: () => BACKGROUND_PRESETS[0],
   loading: true,
 });
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
   const [theme, setThemeState] = useState(() => {
-    const saved = localStorage.getItem('studyspace-theme');
-    return saved || defaultTheme;
+    return localStorage.getItem('studyspace-theme') || defaultTheme;
+  });
+  const [backgroundId, setBackgroundIdState] = useState(() => {
+    return localStorage.getItem(BG_STORAGE_KEY) || DEFAULT_BACKGROUND_ID;
+  });
+  const [sectionBackgrounds, setSectionBackgroundsState] = useState<SectionBackgroundMap>(() => {
+    try {
+      const raw = localStorage.getItem(SECTION_BG_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as SectionBackgroundMap) : {};
+    } catch {
+      return {};
+    }
   });
   const [loading, setLoading] = useState(true);
 
@@ -55,6 +86,33 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const setBackgroundId = (id: string) => {
+    setBackgroundIdState(id);
+    localStorage.setItem(BG_STORAGE_KEY, id);
+  };
+
+  const setSectionBackground = (section: AppSectionKey, bgId: string | null) => {
+    if (section === 'global') {
+      if (bgId) setBackgroundId(bgId);
+      return;
+    }
+    setSectionBackgroundsState((prev) => {
+      const next = { ...prev };
+      if (!bgId) {
+        delete next[section];
+      } else {
+        next[section] = bgId;
+      }
+      localStorage.setItem(SECTION_BG_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+  };
+
+  const getBackgroundForSection = (section: AppSectionKey): BackgroundPreset => {
+    const overrideId = section !== 'global' ? sectionBackgrounds[section] : undefined;
+    return getBackgroundPreset(overrideId || backgroundId);
+  };
+
   const currentTheme = themes[theme] || themes[defaultTheme];
 
   useEffect(() => {
@@ -76,7 +134,19 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, [currentTheme]);
 
   return (
-    <ThemeContext.Provider value={{ theme, setTheme, currentTheme, loading }}>
+    <ThemeContext.Provider
+      value={{
+        theme,
+        setTheme,
+        currentTheme,
+        backgroundId,
+        setBackgroundId,
+        sectionBackgrounds,
+        setSectionBackground,
+        getBackgroundForSection,
+        loading,
+      }}
+    >
       {children}
     </ThemeContext.Provider>
   );

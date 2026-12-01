@@ -1,18 +1,17 @@
 import { NavLink } from 'react-router-dom';
-import { LayoutDashboard, BookOpen, BookMarked, Search, Settings, Timer, Trophy } from 'lucide-react';
+import { Home, BookMarked, Mail, CalendarHeart, Settings } from 'lucide-react';
 
 const NAV_ITEMS = [
-  { to: '/', label: 'Home', icon: LayoutDashboard },
-  { to: '/subjects', label: 'Subjects', icon: BookOpen },
-  { to: '/ssc', label: 'SSC CGL', icon: Trophy },
-  { to: '/pomodoro', label: 'Focus', icon: Timer },
+  { to: '/', label: 'Home', icon: Home },
   { to: '/journal', label: 'Journal', icon: BookMarked },
+  { to: '/letters', label: 'Letters', icon: Mail },
+  { to: '/bucket-list', label: 'Bucket', icon: CalendarHeart },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
 export function MobileNav() {
   return (
-    <nav className="mobile-nav">
+    <nav className="mobile-nav" aria-label="Mobile navigation">
       <div className="mobile-nav-items">
         {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
           <NavLink
@@ -22,7 +21,7 @@ export function MobileNav() {
             className={({ isActive }) => `mobile-nav-item${isActive ? ' active' : ''}`}
           >
             <Icon />
-            {label}
+            <span>{label}</span>
           </NavLink>
         ))}
       </div>

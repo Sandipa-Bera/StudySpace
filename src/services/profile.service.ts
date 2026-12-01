@@ -17,7 +17,7 @@ export const profileService = {
     return data as Profile;
   },
 
-  async update(userId: string, updates: Partial<Pick<Profile, 'username' | 'display_name' | 'avatar_url' | 'scratchpad' | 'theme'>>): Promise<Profile> {
+  async update(userId: string, updates: Partial<Pick<Profile, 'username' | 'display_name' | 'avatar_url' | 'theme'>>): Promise<Profile> {
     const { data, error } = await supabase
       .from('profiles')
       .update(updates)
@@ -36,29 +36,5 @@ export const profileService = {
       .eq('id', userId);
 
     if (error) throw error;
-  },
-
-  async updateScratchpad(userId: string, content: string): Promise<void> {
-    const { error } = await supabase
-      .from('profiles')
-      .update({ scratchpad: content })
-      .eq('id', userId);
-
-    if (error) throw error;
-  },
-
-  async getScratchpad(userId: string): Promise<string> {
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('scratchpad')
-      .eq('id', userId)
-      .single();
-
-    if (error) {
-      if (error.code === 'PGRST116') return '';
-      throw error;
-    }
-
-    return (data as Profile)?.scratchpad || '';
   },
 };

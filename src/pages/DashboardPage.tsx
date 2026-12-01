@@ -1,391 +1,256 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { BookMarked, CalendarHeart, Plus, Sparkles } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
-import { subjectsService } from '../services/subjects.service';
-import { chaptersService } from '../services/chapters.service';
-import { topicsService } from '../services/topics.service';
-import { ProgressBar } from '../components/ui/ProgressBar';
+import { useJournal } from '../context/JournalContext';
+import { bucketService, getNextOccurrenceInfo } from '../services/bucket.service';
+import { LettersSection } from '../components/letters/LettersSection';
 import { LoadingState } from '../components/ui/LoadingState';
-import { EmptyState } from '../components/ui/EmptyState';
-import { SscHomepageWidget } from '../components/ssc/SscHomepageWidget';
 import { getGreeting } from '../utils/greeting';
-import { calcProgress } from '../utils/progress';
-import { BookOpen, CheckCircle, Clock, Calendar } from 'lucide-react';
-import type { Subject, Chapter, Topic } from '../types';
-
-interface SubjectData {
-  subject: Subject;
-  chapters: Chapter[];
-  topics: Topic[];
-}
+import { formatShortDate } from '../utils/date';
+import { resolveMoodDisplay } from '../components/journal/moodConstants';
+import type { BucketListItem, ImportantDateItem } from '../types';
 
 export function DashboardPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const [data, setData] = useState<SubjectData[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [dueSoon, setDueSoon] = useState<Topic[]>([]);
-  const [needRevisionList, setNeedRevisionList] = useState<Topic[]>([]);
-  const [todayStudy, setTodayStudy] = useState<Topic[]>([]);
+  const { entries, loading: journalLoading } = useJournal();
+
+  const [dates, setDates] = useState<ImportantDateItem[]>([]);
+  const [dreams, setDreams] = useState<BucketListItem[]>([]);
+  const [loadingExtras, setLoadingExtras] = useState(true);
 
   const displayName =
     (user as { user_metadata?: { display_name?: string } } | null)?.user_metadata?.display_name ||
     user?.email?.split('@')[0] ||
-    'there';
+    'friend';
 
   useEffect(() => {
     if (!user) return;
-    loadAll();
+    Promise.all([
+      bucketService.getImportantDates(user.id).catch(() => []),
+      bucketService.getBucketItems(user.id).catch(() => []),
+    ])
+      .then(([dList, bList]) => {
+        setDates(dList);
+        setDreams(bList);
+      })
+      .finally(() => setLoadingExtras(false));
   }, [user]);
 
-  const loadAll = async () => {
-    if (!user) return;
-    setLoading(true);
-    try {
-      const subjects = await subjectsService.getAll(user.id);
+  if (loadingExtras && journalLoading && entries.length === 0) return <LoadingState />;
 
-      const [due, revision] = await Promise.all([
-        topicsService.getTopicsDueSoon(7).catch(() => []),
-        topicsService.getTopicsNeedingRevision().catch(() => []),
-      ]);
+  const todayFormatted = new Date().toLocaleDateString('en-US', {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+  });
 
-      const allData: SubjectData[] = await Promise.all(
-        subjects.map(async (subject) => {
-          try {
-            const chapters = await chaptersService.getBySubject(subject.id);
-            const topicsArrays = await Promise.all(
-              chapters.map((ch) => topicsService.getByChapter(ch.id).catch(() => []))
-            );
-            const topics = topicsArrays.flat();
-            return { subject, chapters, topics };
-          } catch (err) {
-            console.error('Failed to load chapters for subject:', subject.name, err);
-            return { subject, chapters: [], topics: [] };
-          }
-        })
-      );
-
-      setData(allData);
-      setDueSoon(due);
-      setNeedRevisionList(revision);
-
-      // Filter topics due today
-      setTodayStudy([]);
-    } catch (error) {
-      console.error('Error loading dashboard subjects:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Overall progress
-  const totalTopics = data.reduce((sum, d) => sum + d.topics.length, 0);
-  const completedTopics = data.reduce((sum, d) => sum + d.topics.filter((t) => t.is_completed).length, 0);
-  const overallPct = calcProgress(completedTopics, totalTopics);
-
-  // Understanding stats
-  const allTopics = data.flatMap(d => d.topics);
-  const understoodCount = allTopics.filter(t => t.understanding_status === 'understood').length;
-  const needRevisionCount = allTopics.filter(t => t.understanding_status === 'need_revision').length;
-  const dontUnderstandCount = allTopics.filter(t => t.understanding_status === 'dont_understand').length;
-
-  // Continue studying — find chapters with some but not full completion
-  const continueItems = data
-    .flatMap(({ subject, chapters, topics }) =>
-      chapters.map((ch) => {
-        const chTopics = topics.filter((t) => t.chapter_id === ch.id);
-        const chCompleted = chTopics.filter((t) => t.is_completed).length;
-        return { subject, chapter: ch, total: chTopics.length, completed: chCompleted };
-      })
-    )
-    .filter((item) => item.total > 0 && item.completed < item.total)
-    .sort((a, b) => b.completed / (b.total || 1) - a.completed / (a.total || 1))
+  const latestEntries = entries.slice(0, 2);
+  const upcomingDates = dates
+    .map((item) => ({ item, occ: getNextOccurrenceInfo(item) }))
+    .filter((x) => !x.occ.isPast)
+    .sort((a, b) => a.occ.daysUntil - b.occ.daysUntil)
     .slice(0, 3);
 
-  if (loading) return <LoadingState />;
+  const nextDream = dreams.find((d) => !d.is_completed) || null;
 
   return (
-    <div style={{ animation: 'fadeIn 0.2s ease', maxWidth: 800 }}>
-      {/* Greeting */}
-      <div style={{ marginBottom: '2rem' }}>
-        <p className="greeting">{getGreeting()} 🌷</p>
-        <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', margin: 0 }}>
-          {displayName}, here's your study overview.
-        </p>
-      </div>
-      {/* ── SSC CGL Progress Widget ── */}
-      <SscHomepageWidget />
+    <div className="ed-home-page">
+      {/* ── A. Editorial Dynamic Greeting ────────────────────── */}
+      <header className="ed-greeting-block">
+        <div className="ed-greeting-meta-row">
+          <span className="ed-greeting-date">{todayFormatted}</span>
+          <span className="ed-handwritten-flourish" aria-hidden="true">
+            ✿ little pages &amp; kept days
+          </span>
+        </div>
 
-      {data.length === 0 ? (
-        <EmptyState
-          icon="📚"
-          title="No subjects yet"
-          description="Start by adding your first subject."
-          action={
-            <button className="btn btn-primary" onClick={() => navigate('/subjects')}>
-              Go to Subjects
-            </button>
-          }
-        />
-      ) : (
-        <>
-          {/* Study Overview Stats */}
-          <section style={{ marginBottom: '2rem' }}>
-            <h2 style={{ fontSize: '1rem', fontFamily: 'Inter, sans-serif', fontWeight: 600, color: 'var(--choco)', marginBottom: '1rem' }}>
-              Your Study Overview
-            </h2>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.75rem' }}>
-              <div className="card" style={{ padding: '1rem', textAlign: 'center' }}>
-                <BookOpen size={20} style={{ color: 'var(--warm)', marginBottom: '0.5rem' }} />
-                <div style={{ fontSize: '1.5rem', fontWeight: 700, color: 'var(--choco)', fontFamily: 'Lora, serif' }}>
-                  {data.length}
-                </div>
-                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
-                  Subjects
-                </div>
-              </div>
-              <div className="card" style={{ padding: '1rem', textAlign: 'center' }}>
-                <CheckCircle size={20} style={{ color: '#6B8E23', marginBottom: '0.5rem' }} />
-                <div style={{ fontSize: '1.5rem', fontWeight: 700, color: 'var(--choco)', fontFamily: 'Lora, serif' }}>
-                  {completedTopics}
-                </div>
-                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
-                  Completed
-                </div>
-              </div>
-              <div className="card" style={{ padding: '1rem', textAlign: 'center' }}>
-                <Clock size={20} style={{ color: '#DAA520', marginBottom: '0.5rem' }} />
-                <div style={{ fontSize: '1.5rem', fontWeight: 700, color: 'var(--choco)', fontFamily: 'Lora, serif' }}>
-                  {needRevisionList.length}
-                </div>
-                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
-                  Need Revision
-                </div>
-              </div>
-              <div className="card" style={{ padding: '1rem', textAlign: 'center' }}>
-                <Calendar size={20} style={{ color: 'var(--brown)', marginBottom: '0.5rem' }} />
-                <div style={{ fontSize: '1.5rem', fontWeight: 700, color: 'var(--choco)', fontFamily: 'Lora, serif' }}>
-                  {dueSoon.length}
-                </div>
-                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
-                  Due This Week
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* Overall Progress */}
-          <section style={{ marginBottom: '2.5rem' }}>
-            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: '0.75rem' }}>
-              <h2 style={{ fontSize: '1rem', fontFamily: 'Inter, sans-serif', fontWeight: 600, color: 'var(--choco)', margin: 0 }}>
-                Overall progress
-              </h2>
-              <span style={{ fontSize: '1.25rem', fontFamily: 'Lora, serif', fontWeight: 700, color: 'var(--warm)' }}>
-                {overallPct}%
-              </span>
-            </div>
-            <ProgressBar completed={completedTopics} total={totalTopics} />
-            <p style={{ fontSize: '0.8rem', color: 'var(--text-light)', marginTop: '0.375rem' }}>
-              {completedTopics} of {totalTopics} topics completed across {data.length} subject{data.length !== 1 ? 's' : ''}
+        <div className="ed-greeting-main-row">
+          <div className="ed-greeting-copy">
+            <h1 className="ed-greeting-heading">
+              {getGreeting()}, <span className="ed-greeting-name">{displayName}.</span>
+            </h1>
+            <p className="ed-greeting-whisper">
+              Take a quiet breath — write a page, leave a letter for later, or look at what's ahead.
             </p>
-          </section>
+          </div>
 
-          {/* Understanding Summary */}
-          <section style={{ marginBottom: '2.5rem' }}>
-            <h2 style={{ fontSize: '1rem', fontFamily: 'Inter, sans-serif', fontWeight: 600, color: 'var(--choco)', marginBottom: '1rem' }}>
-              Understanding Summary
-            </h2>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.75rem' }}>
-              <div className="card" style={{ padding: '0.875rem 1rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem' }}>
-                  <div style={{ width: '10px', height: '10px', borderRadius: '50%', background: '#6B8E23' }} />
-                  <span style={{ fontSize: '0.8rem', fontWeight: 500, color: 'var(--text-main)' }}>Understood</span>
-                </div>
-                <div style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--choco)', fontFamily: 'Lora, serif' }}>
-                  {understoodCount}
-                </div>
-              </div>
-              <div className="card" style={{ padding: '0.875rem 1rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem' }}>
-                  <div style={{ width: '10px', height: '10px', borderRadius: '50%', background: '#DAA520' }} />
-                  <span style={{ fontSize: '0.8rem', fontWeight: 500, color: 'var(--text-main)' }}>Need Revision</span>
-                </div>
-                <div style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--choco)', fontFamily: 'Lora, serif' }}>
-                  {needRevisionCount}
-                </div>
-              </div>
-              <div className="card" style={{ padding: '0.875rem 1rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem' }}>
-                  <div style={{ width: '10px', height: '10px', borderRadius: '50%', background: '#CD5C5C' }} />
-                  <span style={{ fontSize: '0.8rem', fontWeight: 500, color: 'var(--text-main)' }}>Don't Understand</span>
-                </div>
-                <div style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--choco)', fontFamily: 'Lora, serif' }}>
-                  {dontUnderstandCount}
-                </div>
-              </div>
+          {/* Delicate ink botanical doodle (SVG) */}
+          <svg
+            className="ed-greeting-doodle"
+            width="64"
+            height="64"
+            viewBox="0 0 64 64"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M32 54C32 42 32 28 32 18"
+              stroke="#C98A9E"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+            />
+            <path
+              d="M32 38C25 36 20 31 20 26C25 26 30 30 32 38Z"
+              fill="#E5EFE5"
+              stroke="#8EB695"
+              strokeWidth="1.4"
+            />
+            <path
+              d="M32 31C39 29 44 24 44 19C39 19 34 23 32 31Z"
+              fill="#E5EFE5"
+              stroke="#8EB695"
+              strokeWidth="1.4"
+            />
+            <circle cx="32" cy="14" r="5" fill="#FDE2EA" stroke="#DF8FA9" strokeWidth="1.4" />
+            <circle cx="32" cy="14" r="1.8" fill="#F5C45E" />
+          </svg>
+        </div>
+
+        {/* Restrained quick desk actions */}
+        <div className="ed-desk-links">
+          <button
+            type="button"
+            className="ed-seal-btn"
+            onClick={() => navigate('/journal?new=1')}
+          >
+            <Plus size={15} /> Write in Journal
+          </button>
+          <button
+            type="button"
+            className="ed-subtle-link-btn"
+            onClick={() => navigate('/bucket-list')}
+          >
+            <CalendarHeart size={14} /> Bucket List &amp; Dates
+          </button>
+        </div>
+      </header>
+
+      {/* ── Asymmetric Editorial Two-Column Desk ─────────────── */}
+      <div className="ed-home-columns">
+        {/* Primary Column: B. Prominent Letters Section */}
+        <div className="ed-home-primary">
+          <LettersSection compact onSeeAllClick={() => navigate('/letters')} />
+        </div>
+
+        {/* Quiet Side Margin: Journal Pages & Upcoming Dates */}
+        <aside className="ed-home-margin" aria-label="Diary highlights">
+          {/* Recent Journal Pages */}
+          <div className="ed-margin-block">
+            <div className="ed-margin-header">
+              <span className="ed-margin-title">
+                <BookMarked size={14} /> Recent Diary Pages
+              </span>
+              <button
+                type="button"
+                className="ed-text-link"
+                onClick={() => navigate('/journal')}
+              >
+                All ({entries.length})
+              </button>
             </div>
-          </section>
 
-          {/* Subjects Overview */}
-          <section style={{ marginBottom: '2.5rem' }}>
-            <h2 style={{ fontSize: '1rem', fontFamily: 'Inter, sans-serif', fontWeight: 600, color: 'var(--choco)', marginBottom: '1rem' }}>
-              Subjects
-            </h2>
-            <div className="subject-grid">
-              {data.map(({ subject, chapters, topics }) => {
-                const subCompleted = topics.filter((t) => t.is_completed).length;
-                const subTotal = topics.length;
-                const subPct = calcProgress(subCompleted, subTotal);
-                return (
+            {latestEntries.length === 0 ? (
+              <p className="ed-margin-empty">
+                No entries yet. Your first page is waiting whenever you feel ready.
+              </p>
+            ) : (
+              <div className="ed-margin-list">
+                {latestEntries.map((entry) => {
+                  const mood = resolveMoodDisplay(entry);
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      className="ed-margin-entry"
+                      onClick={() => navigate(`/journal?entry=${entry.id}`)}
+                    >
+                      <div className="ed-margin-entry-top">
+                        <span>{formatShortDate(entry.entry_date)}</span>
+                        {mood && (
+                          <span className="ed-margin-mood">
+                            <i style={{ background: mood.circleColor }} />
+                            {mood.moodName}
+                          </span>
+                        )}
+                      </div>
+                      <div className="ed-margin-entry-title">
+                        {entry.title || 'Little memory'}
+                      </div>
+                      {entry.content && (
+                        <div className="ed-margin-entry-preview">{entry.content}</div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Upcoming Important Dates */}
+          <div className="ed-margin-block">
+            <div className="ed-margin-header">
+              <span className="ed-margin-title">
+                <CalendarHeart size={14} /> On the Horizon
+              </span>
+              <button
+                type="button"
+                className="ed-text-link"
+                onClick={() => navigate('/bucket-list')}
+              >
+                Open
+              </button>
+            </div>
+
+            {upcomingDates.length === 0 ? (
+              <p className="ed-margin-empty">
+                Save birthdays, anniversaries, and plans in Important Dates.
+              </p>
+            ) : (
+              <div className="ed-horizon-list">
+                {upcomingDates.map(({ item, occ }) => (
                   <div
-                    key={subject.id}
-                    className="card card-hover"
-                    onClick={() => navigate(`/subjects/${subject.id}`)}
+                    key={item.id}
+                    className="ed-horizon-row"
+                    onClick={() => navigate('/bucket-list')}
                     role="button"
                     tabIndex={0}
-                    onKeyDown={(e) => e.key === 'Enter' && navigate(`/subjects/${subject.id}`)}
-                    aria-label={`Open ${subject.name}`}
+                    onKeyDown={(e) => e.key === 'Enter' && navigate('/bucket-list')}
                   >
-                    <div style={{ marginBottom: '0.625rem' }}>
-                      <div style={{ fontWeight: 600, fontSize: '0.9375rem', color: 'var(--choco)', marginBottom: '0.2rem' }}>
-                        {subject.name}
-                      </div>
-                      <div style={{ fontSize: '0.775rem', color: 'var(--text-light)' }}>
-                        {chapters.length} chapter{chapters.length !== 1 ? 's' : ''}
-                      </div>
-                    </div>
-                    <ProgressBar completed={subCompleted} total={subTotal} />
-                    <div style={{ fontSize: '0.775rem', color: 'var(--muted)', marginTop: '0.4rem', textAlign: 'right', fontWeight: 600 }}>
-                      {subPct}%
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Continue Studying */}
-          {continueItems.length > 0 && (
-            <section style={{ marginBottom: '2.5rem' }}>
-              <h2 style={{ fontSize: '1rem', fontFamily: 'Inter, sans-serif', fontWeight: 600, color: 'var(--choco)', marginBottom: '0.875rem' }}>
-                Continue studying
-              </h2>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.625rem' }}>
-                {continueItems.map(({ subject, chapter, total, completed }) => (
-                  <div
-                    key={chapter.id}
-                    className="card card-hover"
-                    style={{ padding: '1rem 1.25rem' }}
-                    onClick={() => navigate(`/subjects/${subject.id}/chapters/${chapter.id}`)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => e.key === 'Enter' && navigate(`/subjects/${subject.id}/chapters/${chapter.id}`)}
-                    aria-label={`Continue ${chapter.name}`}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem' }}>
-                      <div>
-                        <div style={{ fontSize: '0.775rem', color: 'var(--text-light)', marginBottom: '0.2rem' }}>
-                          {subject.name}
-                        </div>
-                        <div style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--choco)' }}>
-                          {chapter.name}
-                        </div>
-                        <div style={{ fontSize: '0.775rem', color: 'var(--muted)', marginTop: '0.15rem' }}>
-                          {completed} of {total} topics completed
-                        </div>
-                      </div>
-                      <div style={{ flexShrink: 0, width: 80 }}>
-                        <ProgressBar completed={completed} total={total} />
-                      </div>
-                    </div>
+                    <span className="ed-horizon-title">{item.title}</span>
+                    <span className="ed-horizon-days">
+                      {occ.daysUntil === 0
+                        ? 'Today'
+                        : occ.daysUntil === 1
+                        ? 'Tomorrow'
+                        : `${occ.daysUntil}d`}
+                    </span>
                   </div>
                 ))}
               </div>
-            </section>
-          )}
+            )}
+          </div>
 
-          {/* Today's Study */}
-          {todayStudy.length > 0 && (
-            <section style={{ marginBottom: '2.5rem' }}>
-              <h2 style={{ fontSize: '1rem', fontFamily: 'Inter, sans-serif', fontWeight: 600, color: 'var(--choco)', marginBottom: '0.875rem' }}>
-                Today's Study
-              </h2>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.625rem' }}>
-                {todayStudy.slice(0, 5).map((topic) => {
-                  const chapter = (topic as any).chapters;
-                  const subject = chapter ? (chapter as any).subjects : null;
-                  return (
-                    <div
-                      key={topic.id}
-                      className="card card-hover"
-                      style={{ padding: '1rem 1.25rem' }}
-                      onClick={() => {
-                        if (subject && chapter) {
-                          navigate(`/subjects/${subject.id}/chapters/${chapter.id}/topics/${topic.id}`);
-                        }
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem' }}>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontSize: '0.775rem', color: 'var(--text-light)', marginBottom: '0.2rem' }}>
-                            {subject?.name} → {chapter?.name}
-                          </div>
-                          <div style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--choco)' }}>
-                            {topic.name}
-                          </div>
-                        </div>
-                        {topic.is_completed && (
-                          <span className="badge complete" style={{ fontSize: '0.7rem' }}>✓</span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+          {/* One Dream Reminder */}
+          {nextDream && (
+            <div className="ed-margin-block dream-whisper">
+              <div className="ed-margin-header">
+                <span className="ed-margin-title">
+                  <Sparkles size={14} /> A Dream on Your List
+                </span>
               </div>
-            </section>
+              <button
+                type="button"
+                className="ed-dream-whisper-btn"
+                onClick={() => navigate('/bucket-list')}
+              >
+                “{nextDream.title}”
+              </button>
+            </div>
           )}
-
-          {/* Upcoming */}
-          {dueSoon.length > 0 && (
-            <section style={{ marginBottom: '2.5rem' }}>
-              <h2 style={{ fontSize: '1rem', fontFamily: 'Inter, sans-serif', fontWeight: 600, color: 'var(--choco)', marginBottom: '0.875rem' }}>
-                Upcoming
-              </h2>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.625rem' }}>
-                {dueSoon.slice(0, 5).map((topic) => {
-                  const chapter = (topic as any).chapters;
-                  const subject = chapter ? (chapter as any).subjects : null;
-                  return (
-                    <div
-                      key={topic.id}
-                      className="card card-hover"
-                      style={{ padding: '1rem 1.25rem' }}
-                      onClick={() => {
-                        if (subject && chapter) {
-                          navigate(`/subjects/${subject.id}/chapters/${chapter.id}/topics/${topic.id}`);
-                        }
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem' }}>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontSize: '0.775rem', color: 'var(--text-light)', marginBottom: '0.2rem' }}>
-                            {subject?.name} → {chapter?.name}
-                          </div>
-                          <div style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--choco)' }}>
-                            {topic.name}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
-
-        </>
-      )}
+        </aside>
+      </div>
     </div>
   );
 }
