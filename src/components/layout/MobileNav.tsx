@@ -1,11 +1,12 @@
 import { NavLink } from 'react-router-dom';
-import { Home, BookMarked, Mail, CalendarHeart, Settings } from 'lucide-react';
+import { Home, BookMarked, Mail, CalendarHeart, Users, Settings } from 'lucide-react';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Home', icon: Home },
   { to: '/journal', label: 'Journal', icon: BookMarked },
   { to: '/letters', label: 'Letters', icon: Mail },
   { to: '/bucket-list', label: 'Bucket', icon: CalendarHeart },
+  { to: '/task-connect', label: 'Connect', icon: Users },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
