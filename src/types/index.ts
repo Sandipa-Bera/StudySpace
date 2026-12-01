@@ -29,3 +29,4 @@ export interface AuthUser {
 
 export * from './journal.types';
 export * from './diary.types';
+export * from './taskConnect.types';

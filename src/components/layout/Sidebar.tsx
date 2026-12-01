@@ -4,6 +4,7 @@ import {
   BookMarked,
   Mail,
   CalendarHeart,
+  Users,
   Settings,
   LogOut,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ const NAV_ITEMS = [
   { to: '/journal', label: 'Journal', icon: BookMarked },
   { to: '/letters', label: 'Letters', icon: Mail },
   { to: '/bucket-list', label: 'Bucket List', icon: CalendarHeart },
+  { to: '/task-connect', label: 'Task Connect', icon: Users },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 

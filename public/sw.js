@@ -96,3 +96,44 @@ self.addEventListener('message', (event) => {
     self.skipWaiting();
   }
 });
+
+// Handle Web Push payloads & notification taps (for PWA / TWA Android installations)
+self.addEventListener('push', (event) => {
+  if (!event.data) return;
+  let payload = { title: 'Task Connect', body: 'You have a new update.', route: '/task-connect?tab=notifications' };
+  try {
+    payload = { ...payload, ...event.data.json() };
+  } catch {
+    payload.body = event.data.text() || payload.body;
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: '/pwa-icon-192.png',
+      badge: '/pwa-icon-192.png',
+      tag: payload.tag || 'task-connect-alert',
+      data: { route: payload.route || '/task-connect?tab=notifications' },
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetRoute = (event.notification.data && event.notification.data.route) || '/task-connect?tab=notifications';
+
+  event.waitUntil(
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      for (const client of windowClients) {
+        if ('focus' in client) {
+          client.focus();
+          client.postMessage({ type: 'TC_NAVIGATE', route: targetRoute });
+          return;
+        }
+      }
+      if (clients.openWindow) {
+        return clients.openWindow(targetRoute);
+      }
+    })
+  );
+});

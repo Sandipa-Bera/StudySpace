@@ -1,5 +1,5 @@
-import React from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import React, { useEffect } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './hooks/useAuth';
 import { ToastProvider } from './hooks/useToast';
 import { ThemeProvider } from './hooks/useTheme';
@@ -11,6 +11,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { JournalPage } from './pages/JournalPage';
 import { LettersPage } from './pages/LettersPage';
 import { BucketListPage } from './pages/BucketListPage';
+import { TaskConnectPage } from './pages/TaskConnectPage';
 import { ActivityPage } from './pages/ActivityPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { LoadingState } from './components/ui/LoadingState';
@@ -32,6 +33,21 @@ function PublicRoute({ children }: { children: React.ReactNode }) {
 }
 
 function AppRoutes() {
+  const navigate = useNavigate();
+
+  // Handle notification tap navigation sent from Service Worker or Android WebView
+  useEffect(() => {
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'TC_NAVIGATE' && typeof event.data.route === 'string') {
+        navigate(event.data.route);
+      }
+    };
+    navigator.serviceWorker?.addEventListener('message', onSwMessage);
+    return () => {
+      navigator.serviceWorker?.removeEventListener('message', onSwMessage);
+    };
+  }, [navigate]);
+
   return (
     <Routes>
       {/* ── Auth routes (public only) ── */}
@@ -44,6 +60,7 @@ function AppRoutes() {
       <Route path="/journal" element={<ProtectedRoute><JournalPage /></ProtectedRoute>} />
       <Route path="/letters" element={<ProtectedRoute><LettersPage /></ProtectedRoute>} />
       <Route path="/bucket-list" element={<ProtectedRoute><BucketListPage /></ProtectedRoute>} />
+      <Route path="/task-connect" element={<ProtectedRoute><TaskConnectPage /></ProtectedRoute>} />
       <Route path="/activity" element={<ProtectedRoute><ActivityPage /></ProtectedRoute>} />
       <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
 
