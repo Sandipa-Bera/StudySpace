@@ -4,6 +4,7 @@ import {
   BookMarked,
   Mail,
   CalendarHeart,
+  CalendarCheck2,
   Users,
   Settings,
   LogOut,
@@ -16,11 +17,12 @@ const NAV_ITEMS = [
   { to: '/journal', label: 'Journal', icon: BookMarked },
   { to: '/letters', label: 'Letters', icon: Mail },
   { to: '/bucket-list', label: 'Bucket List', icon: CalendarHeart },
+  { to: '/habits', label: 'Habit Tracker', icon: CalendarCheck2 },
   { to: '/task-connect', label: 'Task Connect', icon: Users },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
-export function Sidebar() {
+export function Sidebar({ taskConnectUnreadCount = 0 }: { taskConnectUnreadCount?: number }) {
   const { signOut } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
@@ -49,7 +51,10 @@ export function Sidebar() {
             className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}
           >
             <Icon />
-            {label}
+            <span>{label}</span>
+            {to === '/task-connect' && taskConnectUnreadCount > 0 && (
+              <span className="tc-nav-badge">{taskConnectUnreadCount}</span>
+            )}
           </NavLink>
         ))}
       </nav>

@@ -1,16 +1,17 @@
 import { NavLink } from 'react-router-dom';
-import { Home, BookMarked, Mail, CalendarHeart, Users, Settings } from 'lucide-react';
+import { Home, BookMarked, Mail, CalendarHeart, CalendarCheck2, Users, Settings } from 'lucide-react';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Home', icon: Home },
   { to: '/journal', label: 'Journal', icon: BookMarked },
   { to: '/letters', label: 'Letters', icon: Mail },
   { to: '/bucket-list', label: 'Bucket', icon: CalendarHeart },
+  { to: '/habits', label: 'Habits', icon: CalendarCheck2 },
   { to: '/task-connect', label: 'Connect', icon: Users },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
-export function MobileNav() {
+export function MobileNav({ taskConnectUnreadCount = 0 }: { taskConnectUnreadCount?: number }) {
   return (
     <nav className="mobile-nav" aria-label="Mobile navigation">
       <div className="mobile-nav-items">
@@ -21,7 +22,14 @@ export function MobileNav() {
             end={to === '/'}
             className={({ isActive }) => `mobile-nav-item${isActive ? ' active' : ''}`}
           >
-            <Icon />
+            <span className="tc-mobile-icon-wrap">
+              <Icon />
+              {to === '/task-connect' && taskConnectUnreadCount > 0 && (
+                <span className="tc-mobile-badge">
+                  {taskConnectUnreadCount > 9 ? '9+' : taskConnectUnreadCount}
+                </span>
+              )}
+            </span>
             <span>{label}</span>
           </NavLink>
         ))}

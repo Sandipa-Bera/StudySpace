@@ -5,9 +5,12 @@ import type {
   TcConversation,
   TcMessage,
   TcNotification,
+  TcNotificationPreferences,
   TcTask,
   TcTaskAssignment,
   TcTaskForm,
+  TcTaskKind,
+  TcTaskShare,
   TcTaskVisibility,
   TcUserProfile,
 } from '../types';
@@ -149,53 +152,142 @@ export const taskConnectService = {
     if (error) throw formatTcError(error, 'Failed to remove connection.');
   },
 
-  // ─── 2. Private & Shared Tasks ─────────────────────────────
+  // ─── 2. Personal Tasks & Selective Sharing ─────────────────
 
-  async getTasks(userId: string): Promise<{ ownTasks: TcTask[]; friendSharedTasks: TcTask[] }> {
-    const { data, error } = await supabase
-      .from('tc_tasks')
-      .select('*')
-      .order('created_at', { ascending: false });
+  async getTasks(userId: string): Promise<{
+    ownTasks: TcTask[];
+    sharedPersonalByMe: TcTask[];
+    friendSharedTasks: TcTask[];
+  }> {
+    const [tasksRes, sharesRes, asgRes] = await Promise.all([
+      supabase.from('tc_tasks').select('*').order('created_at', { ascending: false }),
+      supabase.from('tc_task_shares').select('*'),
+      supabase
+        .from('tc_task_assignments')
+        .select('task_id, assigned_by')
+        .eq('assigned_by', userId),
+    ]);
 
-    if (error) throw formatTcError(error, 'Failed to load tasks.');
-    const rows = (data || []) as TcTask[];
+    if (tasksRes.error) throw formatTcError(tasksRes.error, 'Failed to load tasks.');
+    const rows = (tasksRes.data || []) as TcTask[];
 
-    const ownerIds = rows.map((t) => t.owner_id);
-    const profiles = await fetchProfilesMap(ownerIds);
+    const shareTableAvailable = !sharesRes.error;
+    const shareRows = (shareTableAvailable ? sharesRes.data || [] : []) as TcTaskShare[];
+    const assignedTaskIdsByMe = new Set(
+      ((asgRes.data || []) as { task_id: string }[]).map((a) => a.task_id)
+    );
+
+    const profileIds = [
+      ...rows.map((t) => t.owner_id),
+      ...shareRows.map((s) => s.shared_with_id),
+    ];
+    const profiles = await fetchProfilesMap(profileIds);
+
+    const sharesByTask = new Map<string, TcTaskShare[]>();
+    const sharedWithMeTaskIds = new Set<string>();
+    for (const s of shareRows) {
+      if (s.shared_with_id === userId) {
+        sharedWithMeTaskIds.add(s.task_id);
+      }
+      const list = sharesByTask.get(s.task_id) || [];
+      list.push({
+        ...s,
+        recipient: profiles.get(s.shared_with_id) || {
+          id: s.shared_with_id,
+          display_name: 'Connected Friend',
+          email: '',
+        },
+      });
+      sharesByTask.set(s.task_id, list);
+    }
 
     const enriched = rows.map((t) => ({
       ...t,
       owner_profile: profiles.get(t.owner_id),
+      shares: sharesByTask.get(t.id) || [],
     }));
 
+    const isAssignedOrigin = (t: TcTask): boolean => {
+      if (t.task_kind === 'assigned') return true;
+      // Defensive fallback if SQL migration hasn't backfilled legacy rows yet
+      return (
+        !t.task_kind &&
+        t.owner_id === userId &&
+        t.visibility === 'private' &&
+        assignedTaskIdsByMe.has(t.id)
+      );
+    };
+
+    const ownTasks = enriched.filter(
+      (t) => t.owner_id === userId && !isAssignedOrigin(t)
+    );
+
+    const sharedPersonalByMe = ownTasks.filter(
+      (t) => (t.shares && t.shares.length > 0) || (!shareTableAvailable && t.visibility === 'shared')
+    );
+
+    const friendSharedTasks = enriched.filter((t) => {
+      if (t.owner_id === userId || t.task_kind === 'assigned') return false;
+      if (shareTableAvailable) {
+        return sharedWithMeTaskIds.has(t.id);
+      }
+      return t.visibility === 'shared';
+    });
+
     return {
-      ownTasks: enriched.filter((t) => t.owner_id === userId),
-      friendSharedTasks: enriched.filter(
-        (t) => t.owner_id !== userId && t.visibility === 'shared'
-      ),
+      ownTasks,
+      sharedPersonalByMe,
+      friendSharedTasks,
     };
   },
 
-  async createTask(userId: string, form: TcTaskForm): Promise<TcTask> {
-    const { data, error } = await supabase
+  async createTask(
+    userId: string,
+    form: TcTaskForm,
+    taskKind: TcTaskKind = 'personal'
+  ): Promise<TcTask> {
+    const shareIds = Array.from(
+      new Set((form.shared_with_ids || []).filter((id) => id && id !== userId))
+    );
+    const effectiveVisibility: TcTaskVisibility =
+      taskKind === 'personal' && (form.visibility === 'shared' || shareIds.length > 0)
+        ? 'shared'
+        : 'private';
+
+    const basePayload = {
+      owner_id: userId,
+      title: form.title.trim(),
+      description: form.description.trim(),
+      visibility: effectiveVisibility,
+      due_date: form.due_date || null,
+    };
+
+    let res = await supabase
       .from('tc_tasks')
-      .insert({
-        owner_id: userId,
-        title: form.title.trim(),
-        description: form.description.trim(),
-        visibility: form.visibility,
-        due_date: form.due_date || null,
-      })
+      .insert({ ...basePayload, task_kind: taskKind })
       .select()
       .single();
 
-    if (error) throw formatTcError(error, 'Failed to create task.');
-    return data as TcTask;
+    // Fallback cleanly if task_kind column has not been migrated yet
+    if (res.error && (res.error.code === '42703' || res.error.code === 'PGRST204')) {
+      res = await supabase.from('tc_tasks').insert(basePayload).select().single();
+    }
+
+    if (res.error) throw formatTcError(res.error, 'Failed to create task.');
+    const created = res.data as TcTask;
+
+    if (taskKind === 'personal' && shareIds.length > 0) {
+      await this.setTaskShares(created.id, userId, shareIds);
+    }
+
+    return created;
   },
 
   async updateTask(
     taskId: string,
-    updates: Partial<Pick<TcTask, 'title' | 'description' | 'visibility' | 'due_date' | 'is_completed' | 'completed_at'>>
+    updates: Partial<
+      Pick<TcTask, 'title' | 'description' | 'visibility' | 'due_date' | 'is_completed' | 'completed_at'>
+    >
   ): Promise<TcTask> {
     const payload: Record<string, unknown> = {
       ...updates,
@@ -212,6 +304,64 @@ export const taskConnectService = {
 
     if (error) throw formatTcError(error, 'Failed to update task.');
     return data as TcTask;
+  },
+
+  async setTaskShares(
+    taskId: string,
+    ownerId: string,
+    recipientIds: string[]
+  ): Promise<void> {
+    const targetIds = Array.from(
+      new Set(recipientIds.filter((id) => Boolean(id) && id !== ownerId))
+    );
+
+    const { data: existingRows, error: fetchErr } = await supabase
+      .from('tc_task_shares')
+      .select('id, shared_with_id')
+      .eq('task_id', taskId)
+      .eq('owner_id', ownerId);
+
+    if (fetchErr) {
+      throw formatTcError(
+        fetchErr,
+        'Selective sharing requires running supabase/task_connect_tasks_separation_migration.sql.'
+      );
+    }
+
+    const existing = (existingRows || []) as { id: string; shared_with_id: string }[];
+    const existingSet = new Set(existing.map((r) => r.shared_with_id));
+    const targetSet = new Set(targetIds);
+
+    const toAdd = targetIds.filter((id) => !existingSet.has(id));
+    const toRemoveIds = existing
+      .filter((r) => !targetSet.has(r.shared_with_id))
+      .map((r) => r.id);
+
+    if (toRemoveIds.length > 0) {
+      const { error: delErr } = await supabase
+        .from('tc_task_shares')
+        .delete()
+        .in('id', toRemoveIds);
+      if (delErr) throw formatTcError(delErr, 'Failed to revoke sharing.');
+    }
+
+    if (toAdd.length > 0) {
+      const { error: insErr } = await supabase
+        .from('tc_task_shares')
+        .upsert(
+          toAdd.map((sharedWithId) => ({
+            task_id: taskId,
+            owner_id: ownerId,
+            shared_with_id: sharedWithId,
+          })),
+          { onConflict: 'task_id,shared_with_id' }
+        );
+      if (insErr) throw formatTcError(insErr, 'Failed to share task with selected connections.');
+    }
+
+    await this.updateTask(taskId, {
+      visibility: targetIds.length > 0 ? 'shared' : 'private',
+    });
   },
 
   async toggleTaskCompletion(task: TcTask): Promise<TcTask> {
@@ -261,6 +411,38 @@ export const taskConnectService = {
     };
   },
 
+  async createAndAssignTask(params: {
+    assignedBy: string;
+    assignedTo: string;
+    title: string;
+    description: string;
+    dueDate?: string | null;
+  }): Promise<TcTaskAssignment> {
+    const createdTask = await this.createTask(
+      params.assignedBy,
+      {
+        title: params.title.trim(),
+        description: params.description.trim(),
+        visibility: 'private',
+        due_date: params.dueDate || '',
+      },
+      'assigned'
+    );
+
+    try {
+      return await this.assignTask({
+        taskId: createdTask.id,
+        assignedBy: params.assignedBy,
+        assignedTo: params.assignedTo,
+        dueDate: params.dueDate || null,
+      });
+    } catch (err) {
+      // Clean up orphan assigned task if assignment insert failed validation
+      await supabase.from('tc_tasks').delete().eq('id', createdTask.id);
+      throw err;
+    }
+  },
+
   async assignTask(params: {
     taskId: string;
     assignedBy: string;
@@ -287,9 +469,19 @@ export const taskConnectService = {
     assignmentId: string,
     status: TcAssignmentStatus
   ): Promise<TcTaskAssignment> {
+    const payload: Record<string, unknown> = {
+      status,
+      updated_at: new Date().toISOString(),
+    };
+    if (status === 'completed') {
+      payload.completed_at = new Date().toISOString();
+    } else if (status === 'accepted' || status === 'in_progress') {
+      payload.completed_at = null;
+    }
+
     const { data, error } = await supabase
       .from('tc_task_assignments')
-      .update({ status })
+      .update(payload)
       .eq('id', assignmentId)
       .select('*, task:tc_tasks(*)')
       .single();
@@ -378,12 +570,17 @@ export const taskConnectService = {
     };
   },
 
-  async getMessages(conversationId: string): Promise<TcMessage[]> {
-    const { data, error } = await supabase
+  async getMessages(conversationId: string, sinceIso?: string): Promise<TcMessage[]> {
+    let query = supabase
       .from('tc_messages')
       .select('*')
-      .eq('conversation_id', conversationId)
-      .order('created_at', { ascending: true });
+      .eq('conversation_id', conversationId);
+
+    if (sinceIso) {
+      query = query.gte('created_at', sinceIso);
+    }
+
+    const { data, error } = await query.order('created_at', { ascending: true });
 
     if (error) throw formatTcError(error, 'Failed to load messages.');
     return (data || []) as TcMessage[];
@@ -408,15 +605,125 @@ export const taskConnectService = {
   },
 
   async markConversationRead(conversationId: string, currentUserId: string): Promise<void> {
-    await supabase
+    const { error } = await supabase
       .from('tc_messages')
       .update({ read_at: new Date().toISOString() })
       .eq('conversation_id', conversationId)
       .neq('sender_id', currentUserId)
       .is('read_at', null);
+    if (error) {
+      throw formatTcError(error, 'Failed to update read status.');
+    }
   },
 
-  // ─── 5. In-App Notifications ───────────────────────────────
+  async verifyConversationAccess(
+    conversationId: string,
+    userId: string
+  ): Promise<{
+    authorized: boolean;
+    conversation: TcConversation | null;
+    reason?: 'not_found' | 'not_connected' | 'unauthorized';
+  }> {
+    const { data: conv, error } = await supabase
+      .from('tc_conversations')
+      .select('*')
+      .eq('id', conversationId)
+      .maybeSingle();
+
+    if (error || !conv) {
+      return { authorized: false, conversation: null, reason: 'not_found' };
+    }
+
+    const row = conv as TcConversation;
+    if (row.participant_a !== userId && row.participant_b !== userId) {
+      return { authorized: false, conversation: null, reason: 'unauthorized' };
+    }
+
+    const peerId = row.participant_a === userId ? row.participant_b : row.participant_a;
+    const { data: conn } = await supabase
+      .from('tc_connections')
+      .select('id, status')
+      .eq('status', 'accepted')
+      .or(
+        `and(requester_id.eq.${userId},receiver_id.eq.${peerId}),and(requester_id.eq.${peerId},receiver_id.eq.${userId})`
+      )
+      .limit(1)
+      .maybeSingle();
+
+    if (!conn) {
+      return { authorized: false, conversation: null, reason: 'not_connected' };
+    }
+
+    const profiles = await fetchProfilesMap([peerId]);
+    return {
+      authorized: true,
+      conversation: {
+        ...row,
+        peer: profiles.get(peerId) || { id: peerId, display_name: 'Friend', email: '' },
+      },
+    };
+  },
+
+  async getTotalUnreadMessagesCount(userId: string): Promise<number> {
+    const { data: convs, error: convErr } = await supabase
+      .from('tc_conversations')
+      .select('id')
+      .or(`participant_a.eq.${userId},participant_b.eq.${userId}`);
+
+    if (convErr || !convs || convs.length === 0) return 0;
+
+    const { count, error } = await supabase
+      .from('tc_messages')
+      .select('id', { count: 'exact', head: true })
+      .in(
+        'conversation_id',
+        (convs as { id: string }[]).map((c) => c.id)
+      )
+      .neq('sender_id', userId)
+      .is('read_at', null);
+
+    if (error) return 0;
+    return count || 0;
+  },
+
+  // ─── 5. In-App Notifications & Preferences ─────────────────
+
+  async getNotificationPreferences(userId: string): Promise<TcNotificationPreferences> {
+    const { data, error } = await supabase
+      .from('tc_notification_preferences')
+      .select('*')
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (error || !data) {
+      return {
+        user_id: userId,
+        push_enabled: true,
+        show_message_preview: true,
+      };
+    }
+
+    return data as TcNotificationPreferences;
+  },
+
+  async updateNotificationPreferences(
+    userId: string,
+    updates: Partial<Pick<TcNotificationPreferences, 'push_enabled' | 'show_message_preview'>>
+  ): Promise<TcNotificationPreferences> {
+    const payload = {
+      user_id: userId,
+      ...updates,
+      updated_at: new Date().toISOString(),
+    };
+    const { data, error } = await supabase
+      .from('tc_notification_preferences')
+      .upsert(payload, { onConflict: 'user_id' })
+      .select()
+      .single();
+
+    if (error) throw formatTcError(error, 'Failed to save notification settings.');
+    return data as TcNotificationPreferences;
+  },
 
   async getNotifications(userId: string): Promise<TcNotification[]> {
     const { data, error } = await supabase

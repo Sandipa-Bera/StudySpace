@@ -1,9 +1,12 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Sidebar } from '../components/layout/Sidebar';
 import { MobileNav } from '../components/layout/MobileNav';
 import { ErrorBoundary } from '../components/ui/ErrorBoundary';
+import { useAuth } from '../hooks/useAuth';
 import { useTheme } from '../hooks/useTheme';
+import { supabase } from '../lib/supabase';
+import { taskConnectService } from '../services/taskConnect.service';
 import type { AppSectionKey } from '../themes/backgrounds';
 
 interface AppLayoutProps {
@@ -20,13 +23,63 @@ function getSectionFromPath(pathname: string): AppSectionKey {
 
 export function AppLayout({ children }: AppLayoutProps) {
   const { pathname } = useLocation();
+  const { user } = useAuth();
   const { getBackgroundForSection } = useTheme();
   const sectionKey = getSectionFromPath(pathname);
   const bg = getBackgroundForSection(sectionKey);
+  const [unreadMsgCount, setUnreadMsgCount] = useState(0);
+
+  const refreshUnread = useCallback(async () => {
+    if (!user?.id) {
+      setUnreadMsgCount(0);
+      return;
+    }
+    const count = await taskConnectService.getTotalUnreadMessagesCount(user.id);
+    setUnreadMsgCount(count);
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    refreshUnread();
+
+    const channel = supabase
+      .channel(`tc_global_unread_${user.id}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'tc_messages' },
+        () => {
+          refreshUnread();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'tc_conversations' },
+        () => {
+          refreshUnread();
+        }
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          refreshUnread();
+        }
+      });
+
+    const onResume = () => {
+      if (document.visibilityState === 'visible') refreshUnread();
+    };
+    window.addEventListener('online', refreshUnread);
+    document.addEventListener('visibilitychange', onResume);
+
+    return () => {
+      window.removeEventListener('online', refreshUnread);
+      document.removeEventListener('visibilitychange', onResume);
+      supabase.removeChannel(channel);
+    };
+  }, [user?.id, refreshUnread]);
 
   return (
     <div className={`app-shell${bg.isDark ? ' bg-dark-surface' : ''}`}>
-      <Sidebar />
+      <Sidebar taskConnectUnreadCount={unreadMsgCount} />
       <main
         className={`main-content${bg.isDark ? ' dark-canvas' : ''}`}
         style={{
@@ -37,7 +90,7 @@ export function AppLayout({ children }: AppLayoutProps) {
       >
         <ErrorBoundary>{children}</ErrorBoundary>
       </main>
-      <MobileNav />
+      <MobileNav taskConnectUnreadCount={unreadMsgCount} />
     </div>
   );
 }
