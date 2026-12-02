@@ -17,10 +17,21 @@ export interface TcConnection {
 }
 
 export type TcTaskVisibility = 'private' | 'shared';
+export type TcTaskKind = 'personal' | 'assigned';
+
+export interface TcTaskShare {
+  id: string;
+  task_id: string;
+  owner_id: string;
+  shared_with_id: string;
+  created_at: string;
+  recipient?: TcUserProfile;
+}
 
 export interface TcTask {
   id: string;
   owner_id: string;
+  task_kind?: TcTaskKind;
   title: string;
   description: string;
   visibility: TcTaskVisibility;
@@ -30,6 +41,7 @@ export interface TcTask {
   created_at: string;
   updated_at: string;
   owner_profile?: TcUserProfile;
+  shares?: TcTaskShare[];
 }
 
 export interface TcTaskForm {
@@ -37,6 +49,7 @@ export interface TcTaskForm {
   description: string;
   visibility: TcTaskVisibility;
   due_date: string;
+  shared_with_ids?: string[];
 }
 
 export type TcAssignmentStatus =
@@ -103,4 +116,11 @@ export interface TcNotification {
   entity_id: string | null;
   is_read: boolean;
   created_at: string;
+}
+
+export interface TcNotificationPreferences {
+  user_id: string;
+  push_enabled: boolean;
+  show_message_preview: boolean;
+  updated_at?: string;
 }

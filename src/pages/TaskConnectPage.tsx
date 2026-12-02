@@ -1,9 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   CheckSquare,
-  Inbox,
-  Send,
+  Share2,
   Users,
   MessageSquare,
   Bell,
@@ -18,7 +17,10 @@ import {
 } from '../services/pushNotifications.service';
 import { ConnectionsTab } from '../components/taskConnect/ConnectionsTab';
 import { TasksTab } from '../components/taskConnect/TasksTab';
-import { AssignmentsTab } from '../components/taskConnect/AssignmentsTab';
+import {
+  SharedTasksTab,
+  type SharedSubSection,
+} from '../components/taskConnect/SharedTasksTab';
 import { MessengerTab } from '../components/taskConnect/MessengerTab';
 import { NotificationsTab } from '../components/taskConnect/NotificationsTab';
 import { Modal } from '../components/ui/Modal';
@@ -27,14 +29,14 @@ import type {
   TcConnection,
   TcConversation,
   TcNotification,
+  TcNotificationPreferences,
   TcTask,
   TcTaskAssignment,
 } from '../types';
 
 type TcTabKey =
-  | 'tasks'
-  | 'assigned_to_me'
-  | 'assigned_by_me'
+  | 'my_tasks'
+  | 'shared_tasks'
   | 'connections'
   | 'messenger'
   | 'notifications';
@@ -44,18 +46,27 @@ export function TaskConnectPage() {
   const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const [activeTab, setActiveTab] = useState<TcTabKey>('tasks');
+  const [activeTab, setActiveTab] = useState<TcTabKey>('my_tasks');
+  const [sharedSubSection, setSharedSubSection] =
+    useState<SharedSubSection>('shared_with_me');
   const [loading, setLoading] = useState(true);
   const [setupError, setSetupError] = useState('');
 
   const [connections, setConnections] = useState<TcConnection[]>([]);
   const [ownTasks, setOwnTasks] = useState<TcTask[]>([]);
+  const [sharedPersonalByMe, setSharedPersonalByMe] = useState<TcTask[]>([]);
   const [friendSharedTasks, setFriendSharedTasks] = useState<TcTask[]>([]);
   const [assignedToMe, setAssignedToMe] = useState<TcTaskAssignment[]>([]);
   const [assignedByMe, setAssignedByMe] = useState<TcTaskAssignment[]>([]);
   const [conversations, setConversations] = useState<TcConversation[]>([]);
   const [notifications, setNotifications] = useState<TcNotification[]>([]);
+  const [notifPrefs, setNotifPrefs] = useState<TcNotificationPreferences>({
+    user_id: user?.id || '',
+    push_enabled: true,
+    show_message_preview: true,
+  });
   const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
+  const [convAccessError, setConvAccessError] = useState('');
   const [pushStatus, setPushStatus] =
     useState<PushRegistrationStatus>('awaiting_native_bridge');
 
@@ -68,24 +79,29 @@ export function TaskConnectPage() {
   const [assignDueDate, setAssignDueDate] = useState('');
   const [assigning, setAssigning] = useState(false);
 
+  const userId = user?.id || '';
+
   const loadAll = useCallback(async () => {
-    if (!user) return;
+    if (!userId) return;
     setSetupError('');
     try {
-      const [conns, tasksData, asgData, convs, notifs] = await Promise.all([
-        taskConnectService.getConnections(user.id),
-        taskConnectService.getTasks(user.id),
-        taskConnectService.getAssignments(user.id),
-        taskConnectService.getConversations(user.id),
-        taskConnectService.getNotifications(user.id),
+      const [conns, tasksData, asgData, convs, notifs, prefs] = await Promise.all([
+        taskConnectService.getConnections(userId),
+        taskConnectService.getTasks(userId),
+        taskConnectService.getAssignments(userId),
+        taskConnectService.getConversations(userId),
+        taskConnectService.getNotifications(userId),
+        taskConnectService.getNotificationPreferences(userId),
       ]);
       setConnections(conns);
       setOwnTasks(tasksData.ownTasks);
+      setSharedPersonalByMe(tasksData.sharedPersonalByMe);
       setFriendSharedTasks(tasksData.friendSharedTasks);
       setAssignedToMe(asgData.assignedToMe);
       setAssignedByMe(asgData.assignedByMe);
       setConversations(convs);
       setNotifications(notifs);
+      setNotifPrefs(prefs);
     } catch (err) {
       setSetupError(
         err instanceof Error
@@ -95,68 +111,120 @@ export function TaskConnectPage() {
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [userId]);
+
+  const refreshConversations = useCallback(async () => {
+    if (!userId) return;
+    const updated = await taskConnectService.getConversations(userId);
+    setConversations(updated);
+  }, [userId]);
+
+  const loadAllRef = useRef(loadAll);
+  useEffect(() => {
+    loadAllRef.current = loadAll;
+  }, [loadAll]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!userId) return;
     loadAll();
-    pushNotificationsService.syncPushRegistration(user.id).then(setPushStatus);
+    pushNotificationsService.syncPushRegistration(userId).then(setPushStatus);
+  }, [userId, loadAll]);
 
-    // Handle Android native WebView token updates if injected asynchronously
-    window.__onAndroidFcmToken = (token: string) => {
-      if (token && user) {
-        pushNotificationsService
-          .saveDeviceToken(user.id, 'android_fcm', token, 'Android WebView APK')
-          .then(() => setPushStatus('registered_android_fcm'));
-      }
-    };
-
-    return () => {
-      delete window.__onAndroidFcmToken;
-    };
-  }, [user, loadAll]);
-
-  // Deep-link handling from notifications (?tab=messenger&id=...)
+  // Deep-link handling from notifications (?tab=messenger&id=... or legacy ?tab=assigned_to_me)
   useEffect(() => {
-    const tabParam = searchParams.get('tab') as TcTabKey | null;
+    if (!userId) return;
+    const rawTab = searchParams.get('tab');
     const idParam = searchParams.get('id');
+    if (!rawTab) return;
+
+    if (rawTab === 'assigned_to_me') {
+      setActiveTab('shared_tasks');
+      setSharedSubSection('shared_with_me');
+      setSearchParams({}, { replace: true });
+      return;
+    }
+
+    if (rawTab === 'assigned_by_me') {
+      setActiveTab('shared_tasks');
+      setSharedSubSection('shared_by_me');
+      setSearchParams({}, { replace: true });
+      return;
+    }
+
+    if (rawTab === 'tasks' || rawTab === 'my_tasks') {
+      setActiveTab('my_tasks');
+      setSearchParams({}, { replace: true });
+      return;
+    }
+
     if (
-      tabParam &&
-      ['tasks', 'assigned_to_me', 'assigned_by_me', 'connections', 'messenger', 'notifications'].includes(tabParam)
+      ['shared_tasks', 'connections', 'messenger', 'notifications'].includes(rawTab)
     ) {
-      setActiveTab(tabParam);
-      if (tabParam === 'messenger' && idParam) {
-        setSelectedConvId(idParam);
+      setActiveTab(rawTab as TcTabKey);
+      if (rawTab === 'messenger' && idParam) {
+        taskConnectService
+          .verifyConversationAccess(idParam, userId)
+          .then((res) => {
+            if (res.authorized) {
+              setConvAccessError('');
+              setSelectedConvId(idParam);
+            } else {
+              setSelectedConvId(null);
+              setConvAccessError(
+                res.reason === 'not_connected'
+                  ? 'This conversation is unavailable because you are no longer connected with this user.'
+                  : 'This conversation no longer exists or you are not authorized to view it.'
+              );
+            }
+          })
+          .catch(() => {
+            setSelectedConvId(null);
+            setConvAccessError('Unable to verify access to this conversation.');
+          });
       }
       setSearchParams({}, { replace: true });
     }
-  }, [searchParams, setSearchParams]);
+  }, [searchParams, setSearchParams, userId]);
 
-  // Realtime subscriptions for connections, assignments, conversations, notifications
+  // Stable realtime subscriptions for connections, tasks, shares, assignments, conversations, notifications
   useEffect(() => {
-    if (!user) return;
+    if (!userId) return;
 
     const channel = supabase
-      .channel(`tc_live_${user.id}`)
+      .channel(`tc_live_${userId}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'tc_connections' },
         () => {
-          loadAll();
+          loadAllRef.current();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'tc_tasks' },
+        () => {
+          loadAllRef.current();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'tc_task_shares' },
+        () => {
+          loadAllRef.current();
         }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'tc_task_assignments' },
         () => {
-          loadAll();
+          loadAllRef.current();
         }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'tc_conversations' },
         () => {
-          taskConnectService.getConversations(user.id).then(setConversations).catch(() => {});
+          taskConnectService.getConversations(userId).then(setConversations).catch(() => {});
         }
       )
       .on(
@@ -165,7 +233,7 @@ export function TaskConnectPage() {
           event: 'INSERT',
           schema: 'public',
           table: 'tc_notifications',
-          filter: `recipient_id=eq.${user.id}`,
+          filter: `recipient_id=eq.${userId}`,
         },
         (payload) => {
           const n = payload.new as TcNotification;
@@ -173,7 +241,10 @@ export function TaskConnectPage() {
           pushNotificationsService.showForegroundBrowserAlert(
             n.title,
             n.body,
-            `${n.type}_${n.entity_id || n.id}`
+            `${n.type}_${n.entity_id || n.id}`,
+            n.entity_type === 'conversation' && n.entity_id
+              ? `/task-connect?tab=messenger&id=${n.entity_id}`
+              : '/task-connect?tab=notifications'
           );
         }
       )
@@ -182,7 +253,7 @@ export function TaskConnectPage() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [user, loadAll]);
+  }, [userId]);
 
   if (!user) return null;
   if (loading) return <LoadingState message="Loading Task Connect…" />;
@@ -232,29 +303,37 @@ export function TaskConnectPage() {
       showToast('Please choose a connected friend.', 'error');
       return;
     }
+
+    let assignTitle = newAssignTitle.trim();
+    let assignDescription = newAssignDesc.trim();
+    let effectiveDue = assignDueDate;
+
+    if (assignSourceTaskId !== '__new__') {
+      const templateTask = ownTasks.find((t) => t.id === assignSourceTaskId);
+      if (!templateTask) {
+        showToast('Please enter or select a valid task.', 'error');
+        return;
+      }
+      assignTitle = templateTask.title;
+      assignDescription = templateTask.description || '';
+      if (!effectiveDue) effectiveDue = templateTask.due_date || '';
+    }
+
+    if (!assignTitle) {
+      showToast('Please enter a task title.', 'error');
+      return;
+    }
+
     setAssigning(true);
     try {
-      let taskId = assignSourceTaskId;
-      if (assignSourceTaskId === '__new__') {
-        if (!newAssignTitle.trim()) {
-          showToast('Please enter a task title.', 'error');
-          setAssigning(false);
-          return;
-        }
-        const created = await taskConnectService.createTask(user.id, {
-          title: newAssignTitle.trim(),
-          description: newAssignDesc.trim(),
-          visibility: 'private',
-          due_date: assignDueDate,
-        });
-        taskId = created.id;
-      }
-
-      await taskConnectService.assignTask({
-        taskId,
+      // Always creates a dedicated task_kind='assigned' task record so assigned tasks
+      // NEVER appear inside the sender's personal "My Tasks" section.
+      await taskConnectService.createAndAssignTask({
         assignedBy: user.id,
         assignedTo: assignPeerId,
-        dueDate: assignDueDate || null,
+        title: assignTitle,
+        description: assignDescription,
+        dueDate: effectiveDue || null,
       });
 
       showToast('Task assignment sent');
@@ -281,23 +360,23 @@ export function TaskConnectPage() {
       if (n.entity_id) setSelectedConvId(n.entity_id);
       setActiveTab('messenger');
     } else if (n.entity_type === 'assignment') {
+      setActiveTab('shared_tasks');
       if (n.type === 'task_assigned' || n.type === 'task_updated') {
-        setActiveTab('assigned_to_me');
+        setSharedSubSection('shared_with_me');
       } else {
-        setActiveTab('assigned_by_me');
+        setSharedSubSection('shared_by_me');
       }
     }
   };
 
   const tabs: { key: TcTabKey; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { key: 'tasks', label: 'Tasks', icon: <CheckSquare size={15} /> },
+    { key: 'my_tasks', label: 'My Tasks', icon: <CheckSquare size={15} /> },
     {
-      key: 'assigned_to_me',
-      label: 'Assigned to Me',
-      icon: <Inbox size={15} />,
+      key: 'shared_tasks',
+      label: 'Shared Tasks',
+      icon: <Share2 size={15} />,
       badge: pendingAsgCount,
     },
-    { key: 'assigned_by_me', label: 'Assigned by Me', icon: <Send size={15} /> },
     {
       key: 'connections',
       label: 'Connections',
@@ -357,32 +436,25 @@ export function TaskConnectPage() {
         </div>
       ) : (
         <>
-          {activeTab === 'tasks' && (
+          {activeTab === 'my_tasks' && (
             <TasksTab
               currentUserId={user.id}
               ownTasks={ownTasks}
-              friendSharedTasks={friendSharedTasks}
               acceptedConnections={acceptedConnections}
-              assignmentsByMe={assignedByMe}
               onRefresh={loadAll}
               onOpenAssignModal={(task) => openAssignModalWithTask(task)}
             />
           )}
 
-          {activeTab === 'assigned_to_me' && (
-            <AssignmentsTab
-              mode="to_me"
-              assignments={assignedToMe}
-              acceptedConnections={acceptedConnections}
-              onRefresh={loadAll}
-              onOpenNewAssignModal={() => openAssignModalWithTask()}
-            />
-          )}
-
-          {activeTab === 'assigned_by_me' && (
-            <AssignmentsTab
-              mode="by_me"
-              assignments={assignedByMe}
+          {activeTab === 'shared_tasks' && (
+            <SharedTasksTab
+              currentUserId={user.id}
+              subSection={sharedSubSection}
+              onChangeSubSection={setSharedSubSection}
+              assignedToMe={assignedToMe}
+              assignedByMe={assignedByMe}
+              friendSharedTasks={friendSharedTasks}
+              sharedPersonalByMe={sharedPersonalByMe}
               acceptedConnections={acceptedConnections}
               onRefresh={loadAll}
               onOpenNewAssignModal={() => openAssignModalWithTask()}
@@ -405,11 +477,12 @@ export function TaskConnectPage() {
               acceptedConnections={acceptedConnections}
               conversations={conversations}
               selectedConversationId={selectedConvId}
-              onSelectConversation={setSelectedConvId}
-              onRefreshConversations={async () => {
-                const updated = await taskConnectService.getConversations(user.id);
-                setConversations(updated);
+              conversationAccessError={convAccessError}
+              onSelectConversation={(convId) => {
+                setConvAccessError('');
+                setSelectedConvId(convId);
               }}
+              onRefreshConversations={refreshConversations}
             />
           )}
 
@@ -418,6 +491,15 @@ export function TaskConnectPage() {
               currentUserId={user.id}
               notifications={notifications}
               pushStatus={pushStatus}
+              preferences={notifPrefs}
+              onUpdatePreferences={async (updates) => {
+                const saved = await taskConnectService.updateNotificationPreferences(
+                  user.id,
+                  updates
+                );
+                setNotifPrefs(saved);
+                showToast('Notification settings saved');
+              }}
               onEnablePush={async () => {
                 const st = await pushNotificationsService.requestAndEnablePush(user.id);
                 setPushStatus(st);
@@ -471,7 +553,7 @@ export function TaskConnectPage() {
                 <option value="__new__">+ Create a new task to assign</option>
                 {ownTasks.map((t) => (
                   <option key={t.id} value={t.id}>
-                    {t.title} ({t.visibility})
+                    Copy from My Tasks: {t.title}
                   </option>
                 ))}
               </select>

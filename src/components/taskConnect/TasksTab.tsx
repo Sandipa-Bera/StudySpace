@@ -8,6 +8,7 @@ import {
   Pencil,
   Trash2,
   Send,
+  Share2,
 } from 'lucide-react';
 import { taskConnectService } from '../../services/taskConnect.service';
 import { useToast } from '../../hooks/useToast';
@@ -16,7 +17,6 @@ import { formatEntryDate } from '../../utils/date';
 import type {
   TcConnection,
   TcTask,
-  TcTaskAssignment,
   TcTaskForm,
   TcTaskVisibility,
 } from '../../types';
@@ -24,9 +24,7 @@ import type {
 interface TasksTabProps {
   currentUserId: string;
   ownTasks: TcTask[];
-  friendSharedTasks: TcTask[];
   acceptedConnections: TcConnection[];
-  assignmentsByMe: TcTaskAssignment[];
   onRefresh: () => Promise<void>;
   onOpenAssignModal: (task: TcTask) => void;
 }
@@ -34,15 +32,13 @@ interface TasksTabProps {
 export function TasksTab({
   currentUserId,
   ownTasks,
-  friendSharedTasks,
   acceptedConnections,
-  assignmentsByMe,
   onRefresh,
   onOpenAssignModal,
 }: TasksTabProps) {
   const { showToast } = useToast();
 
-  const [filter, setFilter] = useState<'all' | 'private' | 'shared' | 'friends'>('all');
+  const [filter, setFilter] = useState<'all' | 'private' | 'shared'>('all');
   const [showModal, setShowModal] = useState(false);
   const [editingTask, setEditingTask] = useState<TcTask | null>(null);
   const [form, setForm] = useState<TcTaskForm>({
@@ -50,47 +46,94 @@ export function TasksTab({
     description: '',
     visibility: 'private',
     due_date: '',
+    shared_with_ids: [],
   });
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<TcTask | null>(null);
-  const [visibilityConfirm, setVisibilityConfirm] = useState<{
-    task: TcTask;
-    nextVisibility: TcTaskVisibility;
-  } | null>(null);
+
+  // Quick Share Modal for managing selected connections on an existing personal task
+  const [shareModalTask, setShareModalTask] = useState<TcTask | null>(null);
+  const [selectedShareIds, setSelectedShareIds] = useState<string[]>([]);
+  const [savingShares, setSavingShares] = useState(false);
 
   const openCreate = () => {
     setEditingTask(null);
-    setForm({ title: '', description: '', visibility: 'private', due_date: '' });
+    setForm({
+      title: '',
+      description: '',
+      visibility: 'private',
+      due_date: '',
+      shared_with_ids: [],
+    });
     setShowModal(true);
   };
 
   const openEdit = (task: TcTask) => {
+    const currentShareIds = (task.shares || []).map((s) => s.shared_with_id);
     setEditingTask(task);
     setForm({
       title: task.title,
       description: task.description || '',
-      visibility: task.visibility,
+      visibility: currentShareIds.length > 0 ? 'shared' : 'private',
       due_date: task.due_date || '',
+      shared_with_ids: currentShareIds,
     });
     setShowModal(true);
+  };
+
+  const toggleFormSharePeer = (peerId: string) => {
+    setForm((prev) => {
+      const current = prev.shared_with_ids || [];
+      const exists = current.includes(peerId);
+      const next = exists ? current.filter((id) => id !== peerId) : [...current, peerId];
+      return {
+        ...prev,
+        shared_with_ids: next,
+        visibility: next.length > 0 ? 'shared' : 'private',
+      };
+    });
+  };
+
+  const handleVisibilityModeChange = (nextVis: TcTaskVisibility) => {
+    if (nextVis === 'private') {
+      setForm((prev) => ({ ...prev, visibility: 'private', shared_with_ids: [] }));
+    } else {
+      setForm((prev) => ({ ...prev, visibility: 'shared' }));
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.title.trim()) return;
+
+    const shareIds = form.visibility === 'shared' ? form.shared_with_ids || [] : [];
+    if (form.visibility === 'shared' && shareIds.length === 0) {
+      showToast('Select at least one connection or switch sharing to Private.', 'error');
+      return;
+    }
+
     setSaving(true);
     try {
       if (editingTask) {
         await taskConnectService.updateTask(editingTask.id, {
           title: form.title.trim(),
           description: form.description.trim(),
-          visibility: form.visibility,
+          visibility: shareIds.length > 0 ? 'shared' : 'private',
           due_date: form.due_date || null,
         });
-        showToast('Task updated');
+        await taskConnectService.setTaskShares(editingTask.id, currentUserId, shareIds);
+        showToast('Personal task updated');
       } else {
-        await taskConnectService.createTask(currentUserId, form);
-        showToast('Task created');
+        await taskConnectService.createTask(
+          currentUserId,
+          {
+            ...form,
+            visibility: shareIds.length > 0 ? 'shared' : 'private',
+            shared_with_ids: shareIds,
+          },
+          'personal'
+        );
+        showToast('Personal task created');
       }
       setShowModal(false);
       await onRefresh();
@@ -110,39 +153,37 @@ export function TasksTab({
     }
   };
 
-  const requestVisibilityChange = (task: TcTask) => {
-    const nextVisibility: TcTaskVisibility =
-      task.visibility === 'private' ? 'shared' : 'private';
-
-    const hasActiveAssignment = assignmentsByMe.some(
-      (a) =>
-        a.task_id === task.id &&
-        ['pending_acceptance', 'accepted', 'in_progress'].includes(a.status)
-    );
-
-    if (nextVisibility === 'private' && hasActiveAssignment) {
-      setVisibilityConfirm({ task, nextVisibility });
-      return;
-    }
-
-    applyVisibilityChange(task, nextVisibility);
+  const openShareManager = (task: TcTask) => {
+    setShareModalTask(task);
+    setSelectedShareIds((task.shares || []).map((s) => s.shared_with_id));
   };
 
-  const applyVisibilityChange = async (
-    task: TcTask,
-    nextVisibility: TcTaskVisibility
-  ) => {
+  const toggleQuickSharePeer = (peerId: string) => {
+    setSelectedShareIds((prev) =>
+      prev.includes(peerId) ? prev.filter((id) => id !== peerId) : [...prev, peerId]
+    );
+  };
+
+  const handleSaveQuickShares = async () => {
+    if (!shareModalTask) return;
+    setSavingShares(true);
     try {
-      await taskConnectService.changeTaskVisibility(task.id, nextVisibility);
-      showToast(
-        nextVisibility === 'shared'
-          ? 'Task is now visible to accepted connections'
-          : 'Task set to Private'
+      await taskConnectService.setTaskShares(
+        shareModalTask.id,
+        currentUserId,
+        selectedShareIds
       );
-      setVisibilityConfirm(null);
+      showToast(
+        selectedShareIds.length > 0
+          ? `Shared with ${selectedShareIds.length} connection(s)`
+          : 'Task is now private'
+      );
+      setShareModalTask(null);
       await onRefresh();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to update visibility', 'error');
+      showToast(err instanceof Error ? err.message : 'Failed to update sharing', 'error');
+    } finally {
+      setSavingShares(false);
     }
   };
 
@@ -151,7 +192,7 @@ export function TasksTab({
     setSaving(true);
     try {
       await taskConnectService.deleteTask(deleteTarget.id);
-      showToast('Task deleted');
+      showToast('Personal task deleted');
       setDeleteTarget(null);
       await onRefresh();
     } catch (err) {
@@ -161,31 +202,28 @@ export function TasksTab({
     }
   };
 
+  const isTaskShared = (t: TcTask) =>
+    (t.shares && t.shares.length > 0) || t.visibility === 'shared';
+
   const displayedOwn =
     filter === 'private'
-      ? ownTasks.filter((t) => t.visibility === 'private')
+      ? ownTasks.filter((t) => !isTaskShared(t))
       : filter === 'shared'
-      ? ownTasks.filter((t) => t.visibility === 'shared')
-      : filter === 'all'
-      ? ownTasks
-      : [];
+      ? ownTasks.filter((t) => isTaskShared(t))
+      : ownTasks;
+
+  const privateCount = ownTasks.filter((t) => !isTaskShared(t)).length;
+  const sharedPersonalCount = ownTasks.filter((t) => isTaskShared(t)).length;
 
   return (
     <div className="tc-tab-stack">
       {/* Top Bar */}
       <div className="tc-toolbar">
-        <div className="tc-filter-pills" role="group" aria-label="Filter tasks">
+        <div className="tc-filter-pills" role="group" aria-label="Filter my personal tasks">
           {[
-            { key: 'all', label: `My Tasks (${ownTasks.length})` },
-            {
-              key: 'private',
-              label: `Private (${ownTasks.filter((t) => t.visibility === 'private').length})`,
-            },
-            {
-              key: 'shared',
-              label: `Shared (${ownTasks.filter((t) => t.visibility === 'shared').length})`,
-            },
-            { key: 'friends', label: `Friends' Shared (${friendSharedTasks.length})` },
+            { key: 'all', label: `All My Tasks (${ownTasks.length})` },
+            { key: 'private', label: `Private (${privateCount})` },
+            { key: 'shared', label: `Shared (${sharedPersonalCount})` },
           ].map((f) => (
             <button
               key={f.key}
@@ -199,20 +237,35 @@ export function TasksTab({
         </div>
 
         <button type="button" className="btn btn-primary btn-sm" onClick={openCreate}>
-          <Plus size={14} /> New Task
+          <Plus size={14} /> New Personal Task
         </button>
       </div>
 
-      {/* Own Tasks List */}
-      {filter !== 'friends' && (
-        <section className="tc-panel">
-          {displayedOwn.length === 0 ? (
-            <div className="tc-empty">
-              No tasks here yet. Create a private task or share one with your connected friends.
-            </div>
-          ) : (
-            <div className="tc-list">
-              {displayedOwn.map((task) => (
+      {/* Personal Tasks List ONLY */}
+      <section className="tc-panel">
+        <div className="tc-panel-header">
+          <h2 className="tc-panel-title">My Tasks</h2>
+          <span className="tc-panel-sub">
+            Your personal tasks are private by default. Optionally share selected ones with friends; tasks assigned to friends live in Shared Tasks.
+          </span>
+        </div>
+
+        {displayedOwn.length === 0 ? (
+          <div className="tc-empty">
+            {filter === 'shared'
+              ? 'None of your personal tasks are currently shared.'
+              : 'No personal tasks yet. Create a private task for yourself.'}
+          </div>
+        ) : (
+          <div className="tc-list">
+            {displayedOwn.map((task) => {
+              const shares = task.shares || [];
+              const sharedNames = shares
+                .map((s) => s.recipient?.display_name || 'Friend')
+                .join(', ');
+              const sharedFlag = isTaskShared(task);
+
+              return (
                 <div
                   key={task.id}
                   className={`tc-task-card${task.is_completed ? ' completed' : ''}`}
@@ -232,14 +285,15 @@ export function TasksTab({
                       <span className={`tc-task-title${task.is_completed ? ' done' : ''}`}>
                         {task.title}
                       </span>
-                      <span className={`tc-vis-badge ${task.visibility}`}>
-                        {task.visibility === 'private' ? (
+                      <span className={`tc-vis-badge ${sharedFlag ? 'shared' : 'private'}`}>
+                        {sharedFlag ? (
                           <>
-                            <Lock size={11} /> Private
+                            <Users size={11} /> Shared Personal
+                            {shares.length > 0 ? ` (${shares.length})` : ''}
                           </>
                         ) : (
                           <>
-                            <Users size={11} /> Shared
+                            <Lock size={11} /> Private
                           </>
                         )}
                       </span>
@@ -250,7 +304,9 @@ export function TasksTab({
                     )}
 
                     <div className="tc-task-meta">
-                      <span>Added {formatEntryDate(task.created_at.slice(0, 10))}</span>
+                      <span>Personal</span>
+                      {sharedNames && <span>· Shared with {sharedNames}</span>}
+                      <span>· Added {formatEntryDate(task.created_at.slice(0, 10))}</span>
                       {task.due_date && <span>· Due {formatEntryDate(task.due_date)}</span>}
                       {task.completed_at && (
                         <span>· Completed {formatEntryDate(task.completed_at.slice(0, 10))}</span>
@@ -259,25 +315,23 @@ export function TasksTab({
                   </div>
 
                   <div className="tc-row-actions">
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => requestVisibilityChange(task)}
-                      title={
-                        task.visibility === 'private'
-                          ? 'Share with accepted connections'
-                          : 'Make private'
-                      }
-                    >
-                      {task.visibility === 'private' ? 'Share' : 'Make Private'}
-                    </button>
+                    {acceptedConnections.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => openShareManager(task)}
+                        title="Choose connections who can view this personal task"
+                      >
+                        <Share2 size={13} /> {sharedFlag ? 'Sharing' : 'Share'}
+                      </button>
+                    )}
 
                     {acceptedConnections.length > 0 && (
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
                         onClick={() => onOpenAssignModal(task)}
-                        title="Assign to a connection"
+                        title="Create an assigned copy for a connection"
                       >
                         <Send size={13} /> Assign
                       </button>
@@ -287,8 +341,8 @@ export function TasksTab({
                       type="button"
                       className="btn-icon"
                       onClick={() => openEdit(task)}
-                      title="Edit task"
-                      aria-label="Edit task"
+                      title="Edit personal task"
+                      aria-label="Edit personal task"
                     >
                       <Pencil size={14} />
                     </button>
@@ -309,73 +363,24 @@ export function TasksTab({
                       type="button"
                       className="btn-icon tc-danger-text"
                       onClick={() => setDeleteTarget(task)}
-                      title="Delete task"
-                      aria-label="Delete task"
+                      title="Delete personal task"
+                      aria-label="Delete personal task"
                     >
                       <Trash2 size={14} />
                     </button>
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Friends' Shared Tasks */}
-      {(filter === 'friends' || (filter === 'all' && friendSharedTasks.length > 0)) && (
-        <section className="tc-panel">
-          <div className="tc-panel-header">
-            <h2 className="tc-panel-title">Shared by Connected Friends</h2>
-            <span className="tc-panel-sub">
-              Only tasks your connections explicitly chose to share appear here.
-            </span>
+              );
+            })}
           </div>
+        )}
+      </section>
 
-          {friendSharedTasks.length === 0 ? (
-            <div className="tc-empty">None of your connections have shared tasks yet.</div>
-          ) : (
-            <div className="tc-list">
-              {friendSharedTasks.map((task) => (
-                <div
-                  key={task.id}
-                  className={`tc-task-card${task.is_completed ? ' completed' : ''}`}
-                >
-                  <div className="tc-task-body">
-                    <div className="tc-task-top">
-                      <span className={`tc-task-title${task.is_completed ? ' done' : ''}`}>
-                        {task.title}
-                      </span>
-                      <span className="tc-vis-badge shared">
-                        Shared by {task.owner_profile?.display_name || 'Friend'}
-                      </span>
-                      <span className={`tc-status-badge ${task.is_completed ? 'accepted' : 'pending'}`}>
-                        {task.is_completed ? 'Completed' : 'Active'}
-                      </span>
-                    </div>
-                    {task.description && (
-                      <p className="tc-task-desc">{task.description}</p>
-                    )}
-                    <div className="tc-task-meta">
-                      <span>Created {formatEntryDate(task.created_at.slice(0, 10))}</span>
-                      {task.due_date && <span>· Due {formatEntryDate(task.due_date)}</span>}
-                      {task.completed_at && (
-                        <span>· Completed {formatEntryDate(task.completed_at.slice(0, 10))}</span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Create / Edit Task Modal */}
+      {/* Create / Edit Personal Task Modal */}
       {showModal && (
         <Modal
-          title={editingTask ? 'Edit Task' : 'New Task'}
-          onClose={() => setShowModal(false)}
+          title={editingTask ? 'Edit Personal Task' : 'New Personal Task'}
+          onClose={() => !saving && setShowModal(false)}
         >
           <form onSubmit={handleSave}>
             <div className="form-group">
@@ -386,7 +391,7 @@ export function TasksTab({
                 id="tc-task-title"
                 type="text"
                 className="form-input"
-                placeholder="What needs to be done?"
+                placeholder="e.g., Study for 2 hours"
                 value={form.title}
                 onChange={(e) => setForm({ ...form, title: e.target.value })}
                 required
@@ -408,36 +413,68 @@ export function TasksTab({
               />
             </div>
 
-            <div className="ed-two-col-form">
-              <div className="form-group">
-                <label className="form-label" htmlFor="tc-task-vis">
-                  Visibility
+            <div className="form-group">
+              <label className="form-label" htmlFor="tc-task-due">
+                Due Date (optional)
+              </label>
+              <input
+                id="tc-task-due"
+                type="date"
+                className="form-input"
+                value={form.due_date}
+                onChange={(e) => setForm({ ...form, due_date: e.target.value })}
+              />
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">Sharing Setting</label>
+              <div className="tc-share-mode-row">
+                <label className="tc-share-radio">
+                  <input
+                    type="radio"
+                    name="tc-vis-mode"
+                    checked={form.visibility === 'private'}
+                    onChange={() => handleVisibilityModeChange('private')}
+                  />
+                  <span>
+                    <strong>Private</strong> (Only visible to you)
+                  </span>
                 </label>
-                <select
-                  id="tc-task-vis"
-                  className="form-select"
-                  value={form.visibility}
-                  onChange={(e) =>
-                    setForm({ ...form, visibility: e.target.value as TcTaskVisibility })
-                  }
-                >
-                  <option value="private">Private (Only me)</option>
-                  <option value="shared">Shared (Accepted connections)</option>
-                </select>
+
+                <label className="tc-share-radio">
+                  <input
+                    type="radio"
+                    name="tc-vis-mode"
+                    checked={form.visibility === 'shared'}
+                    disabled={acceptedConnections.length === 0}
+                    onChange={() => handleVisibilityModeChange('shared')}
+                  />
+                  <span>
+                    <strong>Share with selected connections</strong>
+                    {acceptedConnections.length === 0 && ' (connect with a friend first)'}
+                  </span>
+                </label>
               </div>
 
-              <div className="form-group">
-                <label className="form-label" htmlFor="tc-task-due">
-                  Due Date (optional)
-                </label>
-                <input
-                  id="tc-task-due"
-                  type="date"
-                  className="form-input"
-                  value={form.due_date}
-                  onChange={(e) => setForm({ ...form, due_date: e.target.value })}
-                />
-              </div>
+              {form.visibility === 'shared' && acceptedConnections.length > 0 && (
+                <div className="tc-share-peer-list">
+                  {acceptedConnections.map((conn) => {
+                    const peerId = conn.peer?.id;
+                    if (!peerId) return null;
+                    const checked = (form.shared_with_ids || []).includes(peerId);
+                    return (
+                      <label key={conn.id} className="tc-share-peer-item">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleFormSharePeer(peerId)}
+                        />
+                        <span>{conn.peer?.display_name || conn.peer?.email || 'Friend'}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="modal-actions">
@@ -445,48 +482,80 @@ export function TasksTab({
                 type="button"
                 className="btn btn-ghost"
                 onClick={() => setShowModal(false)}
+                disabled={saving}
               >
                 Cancel
               </button>
               <button type="submit" className="btn btn-primary" disabled={saving}>
-                {saving ? 'Saving…' : editingTask ? 'Update Task' : 'Create Task'}
+                {saving ? 'Saving…' : editingTask ? 'Save Task' : 'Create Task'}
               </button>
             </div>
           </form>
         </Modal>
       )}
 
-      {/* Visibility Confirmation Modal */}
-      {visibilityConfirm && (
+      {/* Manage Personal Task Sharing Modal */}
+      {shareModalTask && (
         <Modal
-          title="Change Task Visibility"
-          onClose={() => setVisibilityConfirm(null)}
+          title="Manage Task Sharing"
+          onClose={() => !savingShares && setShareModalTask(null)}
         >
           <p className="tc-modal-copy">
-            <strong>"{visibilityConfirm.task.title}"</strong> has already been assigned to a
-            connection. Switching general visibility to <strong>Private</strong> stops other
-            connections from seeing it in Shared Tasks, while existing assignees can still view
-            their assignment unless you cancel it. Continue?
+            Choose which connected friends can view <strong>"{shareModalTask.title}"</strong> in
+            their <strong>Shared with me</strong> view (view-only). Uncheck everyone to keep it
+            completely Private.
           </p>
+
+          <div className="tc-share-peer-list" style={{ marginBottom: '1rem' }}>
+            {acceptedConnections.map((conn) => {
+              const peerId = conn.peer?.id;
+              if (!peerId) return null;
+              return (
+                <label key={conn.id} className="tc-share-peer-item">
+                  <input
+                    type="checkbox"
+                    checked={selectedShareIds.includes(peerId)}
+                    onChange={() => toggleQuickSharePeer(peerId)}
+                  />
+                  <span>
+                    {conn.peer?.display_name}
+                    {conn.peer?.email ? ` (${conn.peer.email})` : ''}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+
           <div className="modal-actions">
             <button
               type="button"
               className="btn btn-ghost"
-              onClick={() => setVisibilityConfirm(null)}
+              onClick={() => setShareModalTask(null)}
+              disabled={savingShares}
             >
               Cancel
             </button>
+            {selectedShareIds.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={savingShares}
+                onClick={() => setSelectedShareIds([])}
+              >
+                Unselect All
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() =>
-                applyVisibilityChange(
-                  visibilityConfirm.task,
-                  visibilityConfirm.nextVisibility
-                )
-              }
+              onClick={handleSaveQuickShares}
+              disabled={savingShares}
             >
-              Make Private
+              {savingShares
+                ? 'Saving…'
+                : selectedShareIds.length === 0
+                ? 'Keep Private'
+                : 'Save Sharing'}
             </button>
           </div>
         </Modal>
@@ -494,16 +563,17 @@ export function TasksTab({
 
       {/* Delete Task Confirmation */}
       {deleteTarget && (
-        <Modal title="Delete Task" onClose={() => setDeleteTarget(null)}>
+        <Modal title="Delete Personal Task" onClose={() => !saving && setDeleteTarget(null)}>
           <p className="tc-modal-copy">
-            Delete <strong>"{deleteTarget.title}"</strong>? Any linked assignments will also be
-            removed. This cannot be undone.
+            Delete personal task <strong>"{deleteTarget.title}"</strong>? This removes it from your
+            list and revokes any view access for friends.
           </p>
           <div className="modal-actions">
             <button
               type="button"
               className="btn btn-ghost"
               onClick={() => setDeleteTarget(null)}
+              disabled={saving}
             >
               Cancel
             </button>
