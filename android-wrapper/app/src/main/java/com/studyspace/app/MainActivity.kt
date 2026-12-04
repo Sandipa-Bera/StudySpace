@@ -3,6 +3,8 @@ package com.studyspace.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -10,6 +12,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -21,8 +26,12 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.google.firebase.messaging.FirebaseMessaging
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : AppCompatActivity() {
 
@@ -191,8 +200,28 @@ class MainActivity : AppCompatActivity() {
         }
         val entityType = extras.getString("entityType")?.trim()
         val entityId = extras.getString("entityId")?.trim()
+        val notifType = extras.getString("type")?.trim()
         if (entityType == "conversation" && !entityId.isNullOrBlank()) {
             return "/task-connect?tab=messenger&id=$entityId"
+        }
+        if (entityType == "assignment") {
+            val targetTab = if (notifType == "task_assigned" || notifType == "task_updated") {
+                "assigned_to_me"
+            } else {
+                "assigned_by_me"
+            }
+            return if (!entityId.isNullOrBlank()) {
+                "/task-connect?tab=$targetTab&id=$entityId"
+            } else {
+                "/task-connect?tab=$targetTab"
+            }
+        }
+        if (entityType == "task") {
+            return if (!entityId.isNullOrBlank()) {
+                "/task-connect?tab=shared_tasks&section=shared_with_me&id=$entityId"
+            } else {
+                "/task-connect?tab=shared_tasks&section=shared_with_me"
+            }
         }
         if (entityType == "connection") {
             return "/task-connect?tab=connections"
@@ -280,6 +309,116 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setActiveConversationId(conversationId: String?) {
             PushState.activeConversationId = conversationId?.takeIf { it.isNotBlank() }
+        }
+
+        @JavascriptInterface
+        fun shareImages(dataUrlsJson: String, title: String?): Boolean {
+            return try {
+                val arr = JSONArray(dataUrlsJson)
+                if (arr.length() == 0) return false
+
+                val shareDir = File(cacheDir, "shared_letters")
+                if (!shareDir.exists()) {
+                    shareDir.mkdirs()
+                } else {
+                    val cutoff = System.currentTimeMillis() - 30 * 60 * 1000L
+                    shareDir.listFiles()?.forEach { old ->
+                        if (old.lastModified() < cutoff) {
+                            old.delete()
+                        }
+                    }
+                }
+
+                val uris = ArrayList<Uri>()
+                val stamp = System.currentTimeMillis()
+                for (i in 0 until arr.length()) {
+                    val raw = arr.optString(i, "")
+                    if (raw.isBlank()) continue
+                    val base64Part = if (raw.contains(",")) raw.substringAfter(",") else raw
+                    val bytes = Base64.decode(base64Part, Base64.DEFAULT)
+                    val outFile = File(shareDir, "letter_${stamp}_page_${i + 1}.png")
+                    FileOutputStream(outFile).use { fos ->
+                        fos.write(bytes)
+                        fos.flush()
+                    }
+                    val contentUri = FileProvider.getUriForFile(
+                        this@MainActivity,
+                        "${BuildConfig.APPLICATION_ID}.fileprovider",
+                        outFile
+                    )
+                    uris.add(contentUri)
+                }
+
+                if (uris.isEmpty()) return false
+
+                runOnUiThread {
+                    val safeTitle = title?.takeIf { it.isNotBlank() } ?: "Letter to a Friend"
+                    val shareIntent = if (uris.size == 1) {
+                        Intent(Intent.ACTION_SEND).apply {
+                            type = "image/png"
+                            putExtra(Intent.EXTRA_STREAM, uris[0])
+                            putExtra(Intent.EXTRA_SUBJECT, safeTitle)
+                        }
+                    } else {
+                        Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                            type = "image/png"
+                            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                            putExtra(Intent.EXTRA_SUBJECT, safeTitle)
+                        }
+                    }
+
+                    val clip = ClipData.newUri(contentResolver, safeTitle, uris[0])
+                    for (i in 1 until uris.size) {
+                        clip.addItem(ClipData.Item(uris[i]))
+                    }
+                    shareIntent.clipData = clip
+                    shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+                    val chooser = Intent.createChooser(shareIntent, "Share Letter to a Friend")
+                    chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    startActivity(chooser)
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun saveImageToDevice(dataUrl: String, fileName: String?): Boolean {
+            return try {
+                val base64Part = if (dataUrl.contains(",")) dataUrl.substringAfter(",") else dataUrl
+                val bytes = Base64.decode(base64Part, Base64.DEFAULT)
+                val safeName = (fileName?.takeIf { it.isNotBlank() } ?: "studyspace-letter.png")
+                    .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, safeName)
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                        put(
+                            MediaStore.Images.Media.RELATIVE_PATH,
+                            "${Environment.DIRECTORY_PICTURES}/StudySpace"
+                        )
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                    val resolver = contentResolver
+                    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: return false
+                    resolver.openOutputStream(uri)?.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    } ?: return false
+                    values.clear()
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                    true
+                } else {
+                    false
+                }
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 }

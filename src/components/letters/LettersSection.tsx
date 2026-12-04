@@ -11,6 +11,8 @@ import {
   X,
   ArrowLeft,
   Heart,
+  Share2,
+  Download,
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
@@ -20,6 +22,11 @@ import { useResolvedMediaUrl } from '../journal/MediaScrapbook';
 import { StickerBoardDisplay, StickerDrawer } from '../journal/StickerKit';
 import { Modal } from '../ui/Modal';
 import { formatEntryDate, todayISO } from '../../utils/date';
+import {
+  dataUrlToPngFile,
+  renderFriendLetterImages,
+  type RenderedLetterPage,
+} from '../../utils/letterImageRenderer';
 import type {
   FriendLetter,
   FriendLetterForm,
@@ -79,9 +86,8 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
   const [friendLetters, setFriendLetters] = useState<FriendLetter[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Future Me mode
-  const [futureMode, setFutureMode] = useState<'list' | 'write' | 'edit' | 'read'>('list');
-  const [editingFuture, setEditingFuture] = useState<FutureLetter | null>(null);
+  // Future Me mode (permanently read-only after saving)
+  const [futureMode, setFutureMode] = useState<'list' | 'write' | 'read'>('list');
   const [readingFuture, setReadingFuture] = useState<FutureLetter | null>(null);
   const [futureForm, setFutureForm] = useState<FutureLetterForm>({
     title: '',
@@ -104,13 +110,116 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
   });
 
   const [saving, setSaving] = useState(false);
+  const [sharingLetterId, setSharingLetterId] = useState<string | null>(null);
+  const [sharePreview, setSharePreview] = useState<{
+    letter: FriendLetter;
+    pages: RenderedLetterPage[];
+  } | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<{
-    kind: 'future' | 'friend';
+    kind: 'friend';
     id: string;
     title: string;
   } | null>(null);
 
   const photoInputRef = useRef<HTMLInputElement>(null);
+
+  const buildShareTitle = (letter: FriendLetter) =>
+    letter.title?.trim() || `Letter to ${letter.recipient || 'Friend'}`;
+
+  const invokeNativeOrWebShare = async (
+    letter: FriendLetter,
+    pages: RenderedLetterPage[]
+  ): Promise<'shared' | 'open_preview' | 'cancelled'> => {
+    const shareTitle = buildShareTitle(letter);
+
+    if (typeof window !== 'undefined' && window.AndroidBridge?.shareImages) {
+      const launched = window.AndroidBridge.shareImages(
+        JSON.stringify(pages.map((p) => p.dataUrl)),
+        shareTitle
+      );
+      if (launched) {
+        return 'shared';
+      }
+    }
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        const files = await Promise.all(
+          pages.map((p) => dataUrlToPngFile(p.dataUrl, p.fileName))
+        );
+        const canShareFiles =
+          typeof navigator.canShare !== 'function' || navigator.canShare({ files });
+        if (canShareFiles) {
+          await navigator.share({
+            files,
+            title: shareTitle,
+          });
+          return 'shared';
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') {
+          return 'cancelled';
+        }
+        // Fallback cleanly to preview modal if user activation expired or files share unsupported
+      }
+    }
+
+    return 'open_preview';
+  };
+
+  const handleShareFriendLetter = async (letter: FriendLetter) => {
+    if (sharingLetterId) return;
+    setSharingLetterId(letter.id);
+    try {
+      const rendered = await renderFriendLetterImages(letter);
+      if (!rendered.pages.length) {
+        showToast('Could not generate letter image.', 'error');
+        return;
+      }
+
+      const outcome = await invokeNativeOrWebShare(letter, rendered.pages);
+      if (outcome === 'shared') {
+        showToast(
+          rendered.pages.length > 1
+            ? `Ready to share ${rendered.pages.length} letter pages 💌`
+            : 'Opening share options 💌'
+        );
+      } else if (outcome === 'open_preview') {
+        setSharePreview({ letter, pages: rendered.pages });
+      }
+    } catch {
+      showToast('Failed to prepare letter image for sharing.', 'error');
+    } finally {
+      setSharingLetterId(null);
+    }
+  };
+
+  const handleSaveShareImages = () => {
+    if (!sharePreview) return;
+    let savedNative = false;
+    if (typeof window !== 'undefined' && window.AndroidBridge?.saveImageToDevice) {
+      savedNative = sharePreview.pages.every((p) =>
+        window.AndroidBridge!.saveImageToDevice!(p.dataUrl, p.fileName)
+      );
+    }
+
+    if (!savedNative) {
+      for (const page of sharePreview.pages) {
+        const link = document.createElement('a');
+        link.href = page.dataUrl;
+        link.download = page.fileName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      }
+    }
+
+    showToast(
+      sharePreview.pages.length > 1
+        ? `Saved ${sharePreview.pages.length} letter images`
+        : 'Letter image saved'
+    );
+  };
 
   const loadLetters = async () => {
     if (!user) return;
@@ -145,18 +254,7 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
     nextMonth.setMonth(nextMonth.getMonth() + 1);
     const defaultOpen = nextMonth.toISOString().slice(0, 10);
     setFutureForm({ title: '', content: '', open_date: defaultOpen });
-    setEditingFuture(null);
     setFutureMode('write');
-  };
-
-  const openFutureEdit = (letter: FutureLetter) => {
-    setFutureForm({
-      title: letter.title,
-      content: letter.content,
-      open_date: letter.open_date,
-    });
-    setEditingFuture(letter);
-    setFutureMode('edit');
   };
 
   const handleOpenSealedOrRead = async (letter: FutureLetter) => {
@@ -187,20 +285,10 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
     }
     setSaving(true);
     try {
-      if (futureMode === 'edit' && editingFuture) {
-        await lettersService.updateFutureLetter(user.id, editingFuture.id, {
-          title: futureForm.title,
-          content: futureForm.content,
-          open_date: futureForm.open_date,
-        });
-        showToast('Future letter updated ✉️');
-      } else {
-        await lettersService.createFutureLetter(user.id, futureForm);
-        showToast('Letter sealed for your future self 💌');
-      }
+      await lettersService.createFutureLetter(user.id, futureForm);
+      showToast('Letter sealed for your future self (read-only) 💌');
       await loadLetters();
       setFutureMode('list');
-      setEditingFuture(null);
     } catch {
       showToast('Could not save letter', 'error');
     } finally {
@@ -315,13 +403,8 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
     if (!user || !deleteConfirm) return;
     setSaving(true);
     try {
-      if (deleteConfirm.kind === 'future') {
-        await lettersService.deleteFutureLetter(user.id, deleteConfirm.id);
-        if (readingFuture?.id === deleteConfirm.id) setFutureMode('list');
-      } else {
-        await lettersService.deleteFriendLetter(user.id, deleteConfirm.id);
-        if (readingFriend?.id === deleteConfirm.id) setFriendMode('list');
-      }
+      await lettersService.deleteFriendLetter(user.id, deleteConfirm.id);
+      if (readingFriend?.id === deleteConfirm.id) setFriendMode('list');
       showToast('Letter deleted.');
       setDeleteConfirm(null);
       await loadLetters();
@@ -393,7 +476,7 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
            1. LETTER TO FUTURE ME
            ═══════════════════════════════════════════════════ */
         <div>
-          {(futureMode === 'write' || futureMode === 'edit') && (
+          {futureMode === 'write' && (
             <form onSubmit={handleSaveFuture} className="ed-stationery-sheet cream">
               <div className="ed-sheet-topbar">
                 <button
@@ -403,9 +486,7 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
                 >
                   <ArrowLeft size={14} /> Back to envelopes
                 </button>
-                <span className="ed-sheet-tag">
-                  {futureMode === 'edit' ? 'Editing unopened letter' : 'Letter to Future Me'}
-                </span>
+                <span className="ed-sheet-tag">Letter to Future Me</span>
               </div>
 
               <div className="ed-form-stack">
@@ -437,7 +518,7 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
                     required
                   />
                   <span className="ed-field-hint">
-                    This letter stays sealed in the diary until this date arrives.
+                    This letter stays sealed until this date arrives, and becomes permanently read-only once sealed.
                   </span>
                 </div>
 
@@ -465,7 +546,7 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
                   </button>
                   <button type="submit" className="ed-seal-btn" disabled={saving}>
                     <Lock size={14} />
-                    <span>{saving ? 'Sealing…' : futureMode === 'edit' ? 'Update & Seal' : 'Seal Envelope'}</span>
+                    <span>{saving ? 'Sealing…' : 'Seal Envelope'}</span>
                   </button>
                 </div>
               </div>
@@ -485,20 +566,9 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
                 >
                   <ArrowLeft size={14} /> Back to envelopes
                 </button>
-                <button
-                  type="button"
-                  className="ed-icon-soft danger"
-                  onClick={() =>
-                    setDeleteConfirm({
-                      kind: 'future',
-                      id: readingFuture.id,
-                      title: readingFuture.title,
-                    })
-                  }
-                  title="Delete letter"
-                >
-                  <Trash2 size={14} />
-                </button>
+                <span className="ed-sheet-tag" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+                  <Lock size={12} /> Read-only keepsake
+                </span>
               </div>
 
               <div className="ed-unsealed-banner">
@@ -518,7 +588,7 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
             <div>
               <div className="ed-subbar">
                 <p className="ed-subbar-desc">
-                  Seal a note to yourself for a future date. Contents remain tucked away until that day arrives.
+                  Seal a note to yourself for a future date. Letters become permanently read-only keepsakes once sealed and open when their date arrives.
                 </p>
                 <button type="button" className="ed-seal-btn" onClick={openFutureWrite}>
                   <Plus size={15} /> Write to Future Me
@@ -566,34 +636,13 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
                                 </div>
                               </div>
 
-                              <div
-                                className="ed-envelope-actions"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <button
-                                  type="button"
-                                  className="ed-icon-soft"
-                                  onClick={() => openFutureEdit(letter)}
-                                  title="Edit before opening date"
-                                  aria-label="Edit sealed letter"
+                              <div className="ed-envelope-actions">
+                                <span
+                                  className="ed-status-pill"
+                                  title="Sealed letters are read-only keepsakes"
                                 >
-                                  <Pencil size={13} />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="ed-icon-soft danger"
-                                  onClick={() =>
-                                    setDeleteConfirm({
-                                      kind: 'future',
-                                      id: letter.id,
-                                      title: letter.title,
-                                    })
-                                  }
-                                  title="Delete letter"
-                                  aria-label="Delete sealed letter"
-                                >
-                                  <Trash2 size={13} />
-                                </button>
+                                  <Lock size={11} /> Sealed
+                                </span>
                               </div>
                             </div>
                           );
@@ -644,21 +693,6 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
                                   onClick={() => handleOpenSealedOrRead(letter)}
                                 >
                                   {isNewlyAvailable ? 'Unseal & Read' : 'Read'}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="ed-icon-soft danger"
-                                  onClick={() =>
-                                    setDeleteConfirm({
-                                      kind: 'future',
-                                      id: letter.id,
-                                      title: letter.title,
-                                    })
-                                  }
-                                  title="Delete letter"
-                                  aria-label="Delete letter"
-                                >
-                                  <Trash2 size={13} />
                                 </button>
                               </div>
                             </div>
@@ -840,7 +874,20 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
                 >
                   <ArrowLeft size={14} /> Back to letters
                 </button>
-                <div style={{ display: 'flex', gap: '0.4rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="ed-read-pill-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                    onClick={() => handleShareFriendLetter(readingFriend)}
+                    disabled={sharingLetterId === readingFriend.id}
+                    title="Share to a Friend as image"
+                  >
+                    <Share2 size={13} />
+                    <span>
+                      {sharingLetterId === readingFriend.id ? 'Preparing…' : 'Share to a Friend'}
+                    </span>
+                  </button>
                   <button
                     type="button"
                     className="ed-icon-soft"
@@ -969,6 +1016,16 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
                         <button
                           type="button"
                           className="ed-icon-soft"
+                          onClick={() => handleShareFriendLetter(letter)}
+                          disabled={sharingLetterId === letter.id}
+                          title="Share to a Friend"
+                          aria-label="Share friend letter as image"
+                        >
+                          <Share2 size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="ed-icon-soft"
                           onClick={() => openFriendEdit(letter)}
                           title="Edit letter"
                           aria-label="Edit friend letter"
@@ -998,6 +1055,97 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
             </div>
           )}
         </div>
+      )}
+
+      {/* Share Friend Letter Preview Modal (browser / fallback) */}
+      {sharePreview && (
+        <Modal
+          title="Share Letter to a Friend"
+          onClose={() => setSharePreview(null)}
+        >
+          <p className="tc-modal-copy" style={{ marginTop: 0 }}>
+            {sharePreview.pages.length > 1
+              ? `Your letter spans ${sharePreview.pages.length} stationery pages so nothing gets cut off.`
+              : 'Your letter is ready as a keepsake image.'}
+          </p>
+
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.75rem',
+              maxHeight: '52dvh',
+              overflowY: 'auto',
+              marginBottom: '1rem',
+              paddingRight: '0.2rem',
+            }}
+          >
+            {sharePreview.pages.map((page, index) => (
+              <div key={page.fileName} style={{ textAlign: 'center' }}>
+                {sharePreview.pages.length > 1 && (
+                  <div
+                    style={{
+                      fontSize: '0.74rem',
+                      color: 'var(--text-muted)',
+                      marginBottom: '0.3rem',
+                      fontWeight: 600,
+                    }}
+                  >
+                    Page {index + 1} of {sharePreview.pages.length}
+                  </div>
+                )}
+                <img
+                  src={page.dataUrl}
+                  alt={`Letter page ${index + 1}`}
+                  style={{
+                    width: '100%',
+                    height: 'auto',
+                    borderRadius: '12px',
+                    border: '1px solid var(--border)',
+                    display: 'block',
+                  }}
+                />
+              </div>
+            ))}
+          </div>
+
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setSharePreview(null)}
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={handleSaveShareImages}
+            >
+              <Download size={14} /> Save Image{sharePreview.pages.length > 1 ? 's' : ''}
+            </button>
+            {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={async () => {
+                  const outcome = await invokeNativeOrWebShare(
+                    sharePreview.letter,
+                    sharePreview.pages
+                  );
+                  if (outcome === 'shared') {
+                    setSharePreview(null);
+                    showToast('Letter shared 💌');
+                  } else if (outcome === 'open_preview') {
+                    showToast('Use Save Image to download and share this letter.', 'error');
+                  }
+                }}
+              >
+                <Share2 size={14} /> Share
+              </button>
+            )}
+          </div>
+        </Modal>
       )}
 
       {/* Delete confirmation */}

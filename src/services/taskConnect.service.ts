@@ -159,23 +159,40 @@ export const taskConnectService = {
     sharedPersonalByMe: TcTask[];
     friendSharedTasks: TcTask[];
   }> {
-    const [tasksRes, sharesRes, asgRes] = await Promise.all([
+    const [tasksRes, sharesRes, asgRes, sharedRpcRes] = await Promise.all([
       supabase.from('tc_tasks').select('*').order('created_at', { ascending: false }),
       supabase.from('tc_task_shares').select('*'),
       supabase
         .from('tc_task_assignments')
         .select('task_id, assigned_by')
         .eq('assigned_by', userId),
+      supabase.rpc('tc_get_shared_with_me_tasks'),
     ]);
 
     if (tasksRes.error) throw formatTcError(tasksRes.error, 'Failed to load tasks.');
-    const rows = (tasksRes.data || []) as TcTask[];
+    const baseRows = (tasksRes.data || []) as TcTask[];
+    const sharedRpcRows =
+      !sharedRpcRes.error && Array.isArray(sharedRpcRes.data)
+        ? (sharedRpcRes.data as TcTask[])
+        : [];
+
+    const mergedById = new Map<string, TcTask>();
+    for (const t of baseRows) {
+      mergedById.set(t.id, t);
+    }
+    for (const st of sharedRpcRows) {
+      if (!mergedById.has(st.id)) {
+        mergedById.set(st.id, st);
+      }
+    }
+    const rows = Array.from(mergedById.values());
 
     const shareTableAvailable = !sharesRes.error;
     const shareRows = (shareTableAvailable ? sharesRes.data || [] : []) as TcTaskShare[];
     const assignedTaskIdsByMe = new Set(
       ((asgRes.data || []) as { task_id: string }[]).map((a) => a.task_id)
     );
+    const sharedRpcIds = new Set(sharedRpcRows.map((t) => t.id));
 
     const profileIds = [
       ...rows.map((t) => t.owner_id),
@@ -228,10 +245,9 @@ export const taskConnectService = {
 
     const friendSharedTasks = enriched.filter((t) => {
       if (t.owner_id === userId || t.task_kind === 'assigned') return false;
-      if (shareTableAvailable) {
-        return sharedWithMeTaskIds.has(t.id);
-      }
-      return t.visibility === 'shared';
+      if (sharedRpcIds.has(t.id) || sharedWithMeTaskIds.has(t.id)) return true;
+      // Fallback if share table isn't migrated yet, or legacy visibility='shared' row authorized by RLS
+      return t.visibility === 'shared' && (!shareTableAvailable || (t.shares || []).length === 0);
     });
 
     return {
@@ -303,7 +319,32 @@ export const taskConnectService = {
       .single();
 
     if (error) throw formatTcError(error, 'Failed to update task.');
-    return data as TcTask;
+    const updatedTask = data as TcTask;
+
+    // Best-effort snapshot sync to assignments if title/description/due_date changed
+    if (
+      updates.title !== undefined ||
+      updates.description !== undefined ||
+      updates.due_date !== undefined
+    ) {
+      const snapPayload: Record<string, unknown> = {
+        updated_at: new Date().toISOString(),
+      };
+      if (updates.title !== undefined) snapPayload.task_title = updatedTask.title;
+      if (updates.description !== undefined) snapPayload.task_description = updatedTask.description;
+      if (updates.due_date !== undefined) snapPayload.due_date = updatedTask.due_date;
+
+      try {
+        await supabase
+          .from('tc_task_assignments')
+          .update(snapPayload)
+          .eq('task_id', taskId);
+      } catch {
+        // Snapshot columns may not exist yet before SQL migration
+      }
+    }
+
+    return updatedTask;
   },
 
   async setTaskShares(
@@ -387,14 +428,110 @@ export const taskConnectService = {
     assignedToMe: TcTaskAssignment[];
     assignedByMe: TcTaskAssignment[];
   }> {
-    const { data, error } = await supabase
-      .from('tc_task_assignments')
-      .select('*, task:tc_tasks(*)')
-      .or(`assigned_by.eq.${userId},assigned_to.eq.${userId}`)
-      .order('assigned_at', { ascending: false });
+    interface RpcAssignmentRow {
+      id: string;
+      task_id: string;
+      assigned_by: string;
+      assigned_to: string;
+      status: TcAssignmentStatus;
+      due_date: string | null;
+      assigned_at: string;
+      completed_at: string | null;
+      updated_at: string;
+      task_title: string | null;
+      task_description: string | null;
+      task_due_date: string | null;
+      task_is_completed: boolean | null;
+      task_completed_at: string | null;
+      task_created_at: string | null;
+      task_updated_at: string | null;
+      task_owner_id: string | null;
+    }
 
-    if (error) throw formatTcError(error, 'Failed to load task assignments.');
-    const rows = (data || []) as TcTaskAssignment[];
+    const rpcRes = await supabase.rpc('tc_get_my_assignments');
+    let rows: TcTaskAssignment[] = [];
+
+    if (!rpcRes.error && Array.isArray(rpcRes.data)) {
+      rows = (rpcRes.data as RpcAssignmentRow[]).map((r) => ({
+        id: r.id,
+        task_id: r.task_id,
+        assigned_by: r.assigned_by,
+        assigned_to: r.assigned_to,
+        status: r.status,
+        due_date: r.due_date,
+        assigned_at: r.assigned_at,
+        completed_at: r.completed_at,
+        updated_at: r.updated_at,
+        task_title: r.task_title,
+        task_description: r.task_description,
+        task: {
+          id: r.task_id,
+          owner_id: r.task_owner_id || r.assigned_by,
+          task_kind: 'assigned',
+          title: r.task_title || 'Assigned Task',
+          description: r.task_description || '',
+          visibility: 'private',
+          is_completed: Boolean(r.task_is_completed ?? r.status === 'completed'),
+          due_date: r.task_due_date ?? r.due_date,
+          completed_at: r.task_completed_at ?? r.completed_at,
+          created_at: r.task_created_at || r.assigned_at,
+          updated_at: r.task_updated_at || r.updated_at,
+        },
+      }));
+    } else {
+      const { data, error } = await supabase
+        .from('tc_task_assignments')
+        .select('*, task:tc_tasks(*)')
+        .or(`assigned_by.eq.${userId},assigned_to.eq.${userId}`)
+        .order('assigned_at', { ascending: false });
+
+      if (error) throw formatTcError(error, 'Failed to load task assignments.');
+      rows = (data || []) as TcTaskAssignment[];
+
+      // Secondary lookup in case relation embed returned null for any assignment
+      const missingTaskIds = Array.from(
+        new Set(rows.filter((a) => !a.task && a.task_id).map((a) => a.task_id))
+      );
+
+      if (missingTaskIds.length > 0) {
+        const directRes = await supabase
+          .from('tc_tasks')
+          .select('*')
+          .in('id', missingTaskIds);
+
+        const taskMap = new Map<string, TcTask>();
+        if (!directRes.error && Array.isArray(directRes.data)) {
+          for (const t of directRes.data as TcTask[]) {
+            taskMap.set(t.id, t);
+          }
+        }
+
+        rows = rows.map((a) => {
+          if (a.task) return a;
+          const directTask = taskMap.get(a.task_id);
+          if (directTask) return { ...a, task: directTask };
+          if (a.task_title || a.task_description) {
+            return {
+              ...a,
+              task: {
+                id: a.task_id,
+                owner_id: a.assigned_by,
+                task_kind: 'assigned',
+                title: a.task_title || 'Assigned Task',
+                description: a.task_description || '',
+                visibility: 'private',
+                is_completed: a.status === 'completed',
+                due_date: a.due_date,
+                completed_at: a.completed_at,
+                created_at: a.assigned_at,
+                updated_at: a.updated_at,
+              },
+            };
+          }
+          return a;
+        });
+      }
+    }
 
     const userIds = rows.flatMap((a) => [a.assigned_by, a.assigned_to]);
     const profiles = await fetchProfilesMap(userIds);
@@ -403,6 +540,9 @@ export const taskConnectService = {
       ...a,
       assigner: profiles.get(a.assigned_by),
       assignee: profiles.get(a.assigned_to),
+      task: a.task
+        ? { ...a.task, owner_profile: profiles.get(a.task.owner_id || a.assigned_by) }
+        : undefined,
     }));
 
     return {
@@ -418,11 +558,14 @@ export const taskConnectService = {
     description: string;
     dueDate?: string | null;
   }): Promise<TcTaskAssignment> {
+    const cleanTitle = params.title.trim();
+    const cleanDesc = params.description.trim();
+
     const createdTask = await this.createTask(
       params.assignedBy,
       {
-        title: params.title.trim(),
-        description: params.description.trim(),
+        title: cleanTitle,
+        description: cleanDesc,
         visibility: 'private',
         due_date: params.dueDate || '',
       },
@@ -435,6 +578,8 @@ export const taskConnectService = {
         assignedBy: params.assignedBy,
         assignedTo: params.assignedTo,
         dueDate: params.dueDate || null,
+        taskTitle: cleanTitle,
+        taskDescription: cleanDesc,
       });
     } catch (err) {
       // Clean up orphan assigned task if assignment insert failed validation
@@ -448,21 +593,43 @@ export const taskConnectService = {
     assignedBy: string;
     assignedTo: string;
     dueDate?: string | null;
+    taskTitle?: string;
+    taskDescription?: string;
   }): Promise<TcTaskAssignment> {
-    const { data, error } = await supabase
+    const baseInsert = {
+      task_id: params.taskId,
+      assigned_by: params.assignedBy,
+      assigned_to: params.assignedTo,
+      status: 'pending_acceptance' as TcAssignmentStatus,
+      due_date: params.dueDate || null,
+    };
+
+    const withSnapshot =
+      params.taskTitle !== undefined || params.taskDescription !== undefined
+        ? {
+            ...baseInsert,
+            task_title: params.taskTitle ?? null,
+            task_description: params.taskDescription ?? null,
+          }
+        : baseInsert;
+
+    let res = await supabase
       .from('tc_task_assignments')
-      .insert({
-        task_id: params.taskId,
-        assigned_by: params.assignedBy,
-        assigned_to: params.assignedTo,
-        status: 'pending_acceptance',
-        due_date: params.dueDate || null,
-      })
+      .insert(withSnapshot)
       .select('*, task:tc_tasks(*)')
       .single();
 
-    if (error) throw formatTcError(error, 'Failed to assign task.');
-    return data as TcTaskAssignment;
+    // Fallback cleanly if snapshot columns haven't been migrated yet
+    if (res.error && (res.error.code === '42703' || res.error.code === 'PGRST204')) {
+      res = await supabase
+        .from('tc_task_assignments')
+        .insert(baseInsert)
+        .select('*, task:tc_tasks(*)')
+        .single();
+    }
+
+    if (res.error) throw formatTcError(res.error, 'Failed to assign task.');
+    return res.data as TcTaskAssignment;
   },
 
   async updateAssignmentStatus(

@@ -67,6 +67,7 @@ export function TaskConnectPage() {
   });
   const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
   const [convAccessError, setConvAccessError] = useState('');
+  const [focusedTaskEntityId, setFocusedTaskEntityId] = useState<string | null>(null);
   const [pushStatus, setPushStatus] =
     useState<PushRegistrationStatus>('awaiting_native_bridge');
 
@@ -124,22 +125,31 @@ export function TaskConnectPage() {
     loadAllRef.current = loadAll;
   }, [loadAll]);
 
+  const activeTabRef = useRef(activeTab);
+  const selectedConvIdRef = useRef(selectedConvId);
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+    selectedConvIdRef.current = selectedConvId;
+  }, [activeTab, selectedConvId]);
+
   useEffect(() => {
     if (!userId) return;
     loadAll();
     pushNotificationsService.syncPushRegistration(userId).then(setPushStatus);
   }, [userId, loadAll]);
 
-  // Deep-link handling from notifications (?tab=messenger&id=... or legacy ?tab=assigned_to_me)
+  // Deep-link handling from notifications (?tab=messenger&id=..., ?tab=assigned_to_me&id=..., ?tab=shared_tasks&section=...&id=...)
   useEffect(() => {
     if (!userId) return;
     const rawTab = searchParams.get('tab');
     const idParam = searchParams.get('id');
+    const sectionParam = searchParams.get('section');
     if (!rawTab) return;
 
     if (rawTab === 'assigned_to_me') {
       setActiveTab('shared_tasks');
       setSharedSubSection('shared_with_me');
+      setFocusedTaskEntityId(idParam || null);
       setSearchParams({}, { replace: true });
       return;
     }
@@ -147,6 +157,7 @@ export function TaskConnectPage() {
     if (rawTab === 'assigned_by_me') {
       setActiveTab('shared_tasks');
       setSharedSubSection('shared_by_me');
+      setFocusedTaskEntityId(idParam || null);
       setSearchParams({}, { replace: true });
       return;
     }
@@ -161,6 +172,14 @@ export function TaskConnectPage() {
       ['shared_tasks', 'connections', 'messenger', 'notifications'].includes(rawTab)
     ) {
       setActiveTab(rawTab as TcTabKey);
+      if (rawTab === 'shared_tasks') {
+        if (sectionParam === 'shared_by_me') {
+          setSharedSubSection('shared_by_me');
+        } else if (sectionParam === 'shared_with_me') {
+          setSharedSubSection('shared_with_me');
+        }
+        setFocusedTaskEntityId(idParam || null);
+      }
       if (rawTab === 'messenger' && idParam) {
         taskConnectService
           .verifyConversationAccess(idParam, userId)
@@ -238,14 +257,34 @@ export function TaskConnectPage() {
         (payload) => {
           const n = payload.new as TcNotification;
           setNotifications((prev) => (prev.some((x) => x.id === n.id) ? prev : [n, ...prev]));
-          pushNotificationsService.showForegroundBrowserAlert(
-            n.title,
-            n.body,
-            `${n.type}_${n.entity_id || n.id}`,
-            n.entity_type === 'conversation' && n.entity_id
-              ? `/task-connect?tab=messenger&id=${n.entity_id}`
-              : '/task-connect?tab=notifications'
-          );
+
+          const viewingOpenChat =
+            activeTabRef.current === 'messenger' &&
+            n.entity_type === 'conversation' &&
+            Boolean(n.entity_id) &&
+            selectedConvIdRef.current === n.entity_id;
+
+          if (!viewingOpenChat) {
+            const targetRoute =
+              n.entity_type === 'conversation' && n.entity_id
+                ? `/task-connect?tab=messenger&id=${n.entity_id}`
+                : n.entity_type === 'assignment'
+                ? n.type === 'task_assigned' || n.type === 'task_updated'
+                  ? `/task-connect?tab=assigned_to_me&id=${n.entity_id || ''}`
+                  : `/task-connect?tab=assigned_by_me&id=${n.entity_id || ''}`
+                : n.entity_type === 'task'
+                ? `/task-connect?tab=shared_tasks&section=shared_with_me&id=${n.entity_id || ''}`
+                : n.entity_type === 'connection'
+                ? '/task-connect?tab=connections'
+                : '/task-connect?tab=notifications';
+
+            pushNotificationsService.showForegroundBrowserAlert(
+              n.title,
+              n.body,
+              `tc_${n.id}`,
+              targetRoute
+            );
+          }
         }
       )
       .subscribe();
@@ -362,10 +401,16 @@ export function TaskConnectPage() {
     } else if (n.entity_type === 'assignment') {
       setActiveTab('shared_tasks');
       if (n.type === 'task_assigned' || n.type === 'task_updated') {
-        setSharedSubSection('shared_with_me');
+        const isAssignedToMe = assignedToMe.some((a) => a.id === n.entity_id);
+        setSharedSubSection(isAssignedToMe || !n.entity_id ? 'shared_with_me' : 'shared_by_me');
       } else {
         setSharedSubSection('shared_by_me');
       }
+      setFocusedTaskEntityId(n.entity_id || null);
+    } else if (n.entity_type === 'task') {
+      setActiveTab('shared_tasks');
+      setSharedSubSection('shared_with_me');
+      setFocusedTaskEntityId(n.entity_id || null);
     }
   };
 
@@ -456,6 +501,8 @@ export function TaskConnectPage() {
               friendSharedTasks={friendSharedTasks}
               sharedPersonalByMe={sharedPersonalByMe}
               acceptedConnections={acceptedConnections}
+              focusedEntityId={focusedTaskEntityId}
+              onClearFocusedEntity={() => setFocusedTaskEntityId(null)}
               onRefresh={loadAll}
               onOpenNewAssignModal={() => openAssignModalWithTask()}
             />

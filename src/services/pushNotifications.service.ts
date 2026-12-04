@@ -8,6 +8,8 @@ declare global {
       getNotificationPermissionStatus?: () => 'granted' | 'denied' | 'prompt';
       consumePendingNotificationRoute?: () => string | null;
       setActiveConversationId?: (conversationId: string) => void;
+      shareImages?: (dataUrlsJson: string, title?: string) => boolean;
+      saveImageToDevice?: (dataUrl: string, fileName?: string) => boolean;
     };
     __onAndroidFcmToken?: (token: string) => void;
     __onAndroidNotificationTap?: (route: string) => void;

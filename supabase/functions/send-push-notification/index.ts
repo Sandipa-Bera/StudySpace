@@ -197,9 +197,36 @@ Deno.serve(async (req) => {
       });
     }
 
-    // 4. Verify conversation membership & active accepted connection for chat notifications
+    // 4. Verify connection authorization & enrich payloads by notification category
     let pushTitle = record.title;
-    let pushBody = showPreview ? record.body : 'Sent you a new message';
+    let pushBody = record.body;
+    let channelId = 'task_connect_alerts';
+    let pushCategory = 'general';
+    let deepLinkRoute = `/task-connect?tab=notifications&entity=${record.entity_type}&id=${record.entity_id || ''}`;
+
+    const areAcceptedFriends = async (userA: string, userB: string): Promise<boolean> => {
+      const [u1, u2] = userA < userB ? [userA, userB] : [userB, userA];
+      const { data: conn } = await supabaseAdmin
+        .from('tc_connections')
+        .select('id, status')
+        .eq('status', 'accepted')
+        .or(
+          `and(requester_id.eq.${u1},receiver_id.eq.${u2}),and(requester_id.eq.${u2},receiver_id.eq.${u1})`
+        )
+        .limit(1)
+        .maybeSingle();
+      return Boolean(conn);
+    };
+
+    const getDisplayName = async (uid: string | null): Promise<string> => {
+      if (!uid) return 'Friend';
+      const { data } = await supabaseAdmin
+        .from('profiles')
+        .select('display_name')
+        .eq('id', uid)
+        .maybeSingle();
+      return (data?.display_name || '').trim() || 'Friend';
+    };
 
     if (record.entity_type === 'conversation' && record.entity_id) {
       const { data: conv } = await supabaseAdmin
@@ -236,22 +263,7 @@ Deno.serve(async (req) => {
         });
       }
 
-      const [u1, u2] =
-        record.recipient_id < expectedSender
-          ? [record.recipient_id, expectedSender]
-          : [expectedSender, record.recipient_id];
-
-      const { data: conn } = await supabaseAdmin
-        .from('tc_connections')
-        .select('id, status')
-        .eq('status', 'accepted')
-        .or(
-          `and(requester_id.eq.${u1},receiver_id.eq.${u2}),and(requester_id.eq.${u2},receiver_id.eq.${u1})`
-        )
-        .limit(1)
-        .maybeSingle();
-
-      if (!conn) {
+      if (!(await areAcceptedFriends(record.recipient_id, expectedSender))) {
         await supabaseAdmin
           .from('tc_notifications')
           .update({ push_status: 'skipped' })
@@ -262,17 +274,114 @@ Deno.serve(async (req) => {
         });
       }
 
-      const { data: senderProfile } = await supabaseAdmin
-        .from('profiles')
-        .select('display_name')
-        .eq('id', expectedSender)
+      const senderName = await getDisplayName(expectedSender);
+      pushTitle = `New message from ${senderName}`;
+      pushBody = showPreview ? record.body : 'Sent you a new message';
+      channelId = 'tc_messages';
+      pushCategory = 'new_message';
+      deepLinkRoute = `/task-connect?tab=messenger&id=${record.entity_id}`;
+    } else if (record.entity_type === 'assignment' && record.entity_id) {
+      const { data: asg } = await supabaseAdmin
+        .from('tc_task_assignments')
+        .select('id, task_id, assigned_by, assigned_to, status, task_title, task_description')
+        .eq('id', record.entity_id)
         .maybeSingle();
 
-      const senderName = (senderProfile?.display_name || '').trim() || 'Friend';
-      pushTitle = `New message from ${senderName}`;
-      if (!showPreview) {
-        pushBody = 'Sent you a new message';
+      if (
+        !asg ||
+        (asg.assigned_to !== record.recipient_id && asg.assigned_by !== record.recipient_id)
+      ) {
+        await supabaseAdmin
+          .from('tc_notifications')
+          .update({ push_status: 'skipped' })
+          .eq('id', record.id);
+        return new Response(JSON.stringify({ skipped: true, reason: 'unauthorized_assignment' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
+
+      const peerId = asg.assigned_to === record.recipient_id ? asg.assigned_by : asg.assigned_to;
+      if (!(await areAcceptedFriends(record.recipient_id, peerId))) {
+        await supabaseAdmin
+          .from('tc_notifications')
+          .update({ push_status: 'skipped' })
+          .eq('id', record.id);
+        return new Response(JSON.stringify({ skipped: true, reason: 'not_connected' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      const { data: taskRow } = await supabaseAdmin
+        .from('tc_tasks')
+        .select('title, description')
+        .eq('id', asg.task_id)
+        .maybeSingle();
+
+      const actorName = await getDisplayName(record.actor_id || peerId);
+      const taskTitle =
+        (taskRow?.title || asg.task_title || '').trim() || 'Assigned Task';
+      const taskDesc = (taskRow?.description || asg.task_description || '').trim();
+      const shortDesc = taskDesc.length > 100 ? `${taskDesc.slice(0, 97)}...` : taskDesc;
+
+      if (record.type === 'task_assigned') {
+        pushTitle = `New task from ${actorName}`;
+        pushBody =
+          showPreview && shortDesc ? `${taskTitle} — ${shortDesc}` : taskTitle;
+        channelId = 'tc_tasks';
+        pushCategory = 'new_task';
+      } else {
+        pushTitle = `Task update from ${actorName}`;
+        pushBody = showPreview ? record.body || taskTitle : `${taskTitle} updated`;
+        channelId = 'tc_task_updates';
+        pushCategory = 'task_update';
+      }
+
+      deepLinkRoute =
+        record.recipient_id === asg.assigned_to
+          ? `/task-connect?tab=assigned_to_me&id=${asg.id}`
+          : `/task-connect?tab=assigned_by_me&id=${asg.id}`;
+    } else if (record.entity_type === 'task' && record.entity_id) {
+      const { data: shareRow } = await supabaseAdmin
+        .from('tc_task_shares')
+        .select('id, owner_id, shared_with_id')
+        .eq('task_id', record.entity_id)
+        .eq('shared_with_id', record.recipient_id)
+        .maybeSingle();
+
+      if (!shareRow || !(await areAcceptedFriends(record.recipient_id, shareRow.owner_id))) {
+        await supabaseAdmin
+          .from('tc_notifications')
+          .update({ push_status: 'skipped' })
+          .eq('id', record.id);
+        return new Response(JSON.stringify({ skipped: true, reason: 'unauthorized_task_share' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      const { data: taskRow } = await supabaseAdmin
+        .from('tc_tasks')
+        .select('title, description')
+        .eq('id', record.entity_id)
+        .maybeSingle();
+
+      const ownerName = await getDisplayName(shareRow.owner_id);
+      const taskTitle = (taskRow?.title || '').trim() || 'Shared Task';
+      const taskDesc = (taskRow?.description || '').trim();
+      const shortDesc = taskDesc.length > 100 ? `${taskDesc.slice(0, 97)}...` : taskDesc;
+
+      pushTitle = `Task shared by ${ownerName}`;
+      pushBody =
+        showPreview && shortDesc ? `${taskTitle} — ${shortDesc}` : taskTitle;
+      channelId = 'tc_tasks';
+      pushCategory = 'new_task';
+      deepLinkRoute = `/task-connect?tab=shared_tasks&section=shared_with_me&id=${record.entity_id}`;
+    } else if (record.entity_type === 'connection') {
+      channelId = 'task_connect_alerts';
+      pushCategory = 'connection';
+      deepLinkRoute = '/task-connect?tab=connections';
     }
 
     // 5. Fetch active Android FCM tokens for the verified recipient
@@ -298,17 +407,6 @@ Deno.serve(async (req) => {
     const accessToken = await getFirebaseAccessToken(serviceAccount);
     const fcmEndpoint = `https://fcm.googleapis.com/v1/projects/${serviceAccount.project_id}/messages:send`;
 
-    const deepLinkRoute =
-      record.entity_type === 'conversation'
-        ? `/task-connect?tab=messenger&id=${record.entity_id || ''}`
-        : record.entity_type === 'connection'
-        ? `/task-connect?tab=connections`
-        : record.entity_type === 'assignment'
-        ? record.type === 'task_assigned' || record.type === 'task_updated'
-          ? `/task-connect?tab=assigned_to_me`
-          : `/task-connect?tab=assigned_by_me`
-        : `/task-connect?tab=notifications&entity=${record.entity_type}&id=${record.entity_id || ''}`;
-
     let sent = 0;
     let removedInvalid = 0;
 
@@ -329,6 +427,8 @@ Deno.serve(async (req) => {
             data: {
               notificationId: record.id,
               type: record.type,
+              category: pushCategory,
+              channelId,
               entityType: record.entity_type,
               entityId: record.entity_id || '',
               conversationId: record.entity_type === 'conversation' ? record.entity_id || '' : '',
@@ -339,8 +439,9 @@ Deno.serve(async (req) => {
             android: {
               priority: 'HIGH',
               notification: {
-                channel_id: 'task_connect_alerts',
-                tag: `tc_${record.type}_${record.entity_id || record.id}`,
+                channel_id: channelId,
+                // Unique per notification row so multiple messages/tasks never overwrite each other
+                tag: `tc_${record.id}`,
                 sound: 'default',
                 visibility: 'PRIVATE',
                 event_time: new Date().toISOString(),
