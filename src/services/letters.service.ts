@@ -108,22 +108,38 @@ export const lettersService = {
     id: string,
     updates: Partial<FutureLetter>
   ): Promise<FutureLetter> {
+    if (
+      updates.title !== undefined ||
+      updates.content !== undefined ||
+      updates.open_date !== undefined ||
+      updates.written_date !== undefined
+    ) {
+      throw new Error(
+        'Letters to Future Me are permanently read-only once sealed and cannot be modified.'
+      );
+    }
+
     const cacheKey = `${FUTURE_CACHE_PREFIX}${userId}`;
     const existing = readLocal<FutureLetter>(cacheKey);
     const idx = existing.findIndex((l) => l.id === id);
     const now = new Date().toISOString();
 
+    if (idx < 0 && updates.opened_at === undefined) {
+      throw new Error('Future letter not found.');
+    }
+
+    const nextOpenedAt = updates.opened_at ?? existing[idx]?.opened_at ?? now;
     const updated: FutureLetter =
       idx >= 0
-        ? { ...existing[idx], ...updates, updated_at: now }
+        ? { ...existing[idx], opened_at: nextOpenedAt, updated_at: now }
         : {
             id,
             user_id: userId,
-            title: updates.title || '',
-            content: updates.content || '',
-            written_date: updates.written_date || now.slice(0, 10),
-            open_date: updates.open_date || now.slice(0, 10),
-            opened_at: updates.opened_at ?? null,
+            title: '',
+            content: '',
+            written_date: now.slice(0, 10),
+            open_date: now.slice(0, 10),
+            opened_at: nextOpenedAt,
             created_at: now,
             updated_at: now,
           };
@@ -137,9 +153,6 @@ export const lettersService = {
       const { data, error } = await supabase
         .from('future_letters')
         .update({
-          title: updated.title,
-          content: updated.content,
-          open_date: updated.open_date,
           opened_at: updated.opened_at,
           updated_at: now,
         })
@@ -158,17 +171,10 @@ export const lettersService = {
     return updated;
   },
 
-  async deleteFutureLetter(userId: string, id: string): Promise<void> {
-    const cacheKey = `${FUTURE_CACHE_PREFIX}${userId}`;
-    writeLocal(
-      cacheKey,
-      readLocal<FutureLetter>(cacheKey).filter((l) => l.id !== id)
+  async deleteFutureLetter(): Promise<void> {
+    throw new Error(
+      'Letters to Future Me are permanently read-only keepsakes and cannot be deleted.'
     );
-    try {
-      await supabase.from('future_letters').delete().eq('id', id).eq('user_id', userId);
-    } catch {
-      // ignore if table not present
-    }
   },
 
   // ─── Friend Letters ───────────────────────────────────────

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Check,
   X,
@@ -11,6 +11,7 @@ import {
   Users,
   Lock,
   Inbox,
+  Eye,
 } from 'lucide-react';
 import { taskConnectService } from '../../services/taskConnect.service';
 import { useToast } from '../../hooks/useToast';
@@ -43,8 +44,26 @@ interface SharedTasksTabProps {
   friendSharedTasks: TcTask[];
   sharedPersonalByMe: TcTask[];
   acceptedConnections: TcConnection[];
+  focusedEntityId?: string | null;
+  onClearFocusedEntity?: () => void;
   onRefresh: () => Promise<void>;
   onOpenNewAssignModal: () => void;
+}
+
+interface TaskDetailPayload {
+  title: string;
+  description: string;
+  kindLabel: string;
+  statusLabel: string;
+  statusClass: string;
+  fromLabel: string;
+  fromValue: string;
+  toLabel: string;
+  toValue: string;
+  sentOrCreatedAt: string;
+  dueDate: string | null;
+  completedAt: string | null;
+  missingDetailsHint?: boolean;
 }
 
 export function SharedTasksTab({
@@ -56,16 +75,125 @@ export function SharedTasksTab({
   friendSharedTasks,
   sharedPersonalByMe,
   acceptedConnections,
+  focusedEntityId,
+  onClearFocusedEntity,
   onRefresh,
   onOpenNewAssignModal,
 }: SharedTasksTabProps) {
   const { showToast } = useToast();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [cancelTarget, setCancelTarget] = useState<TcTaskAssignment | null>(null);
+  const [detailTarget, setDetailTarget] = useState<TaskDetailPayload | null>(null);
   const [editingTask, setEditingTask] = useState<TcTask | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editDesc, setEditDesc] = useState('');
   const [editDue, setEditDue] = useState('');
+
+  const focusedDetailTarget = useMemo<TaskDetailPayload | null>(() => {
+    if (!focusedEntityId) return null;
+
+    const incomingAsg = assignedToMe.find(
+      (a) => a.id === focusedEntityId || a.task_id === focusedEntityId
+    );
+    if (incomingAsg) {
+      return {
+        title: incomingAsg.task?.title || incomingAsg.task_title || 'Assigned Task',
+        description: incomingAsg.task?.description ?? incomingAsg.task_description ?? '',
+        kindLabel: 'Assigned Task',
+        statusLabel: STATUS_LABELS[incomingAsg.status],
+        statusClass: incomingAsg.status,
+        fromLabel: 'Assigned By',
+        fromValue:
+          incomingAsg.assigner?.display_name ||
+          incomingAsg.task?.owner_profile?.display_name ||
+          'Friend',
+        toLabel: 'Assigned To',
+        toValue: incomingAsg.assignee?.display_name || 'You',
+        sentOrCreatedAt: incomingAsg.assigned_at.slice(0, 10),
+        dueDate: incomingAsg.due_date || incomingAsg.task?.due_date || null,
+        completedAt: incomingAsg.completed_at ? incomingAsg.completed_at.slice(0, 10) : null,
+        missingDetailsHint: !incomingAsg.task && !incomingAsg.task_title,
+      };
+    }
+
+    const outgoingAsg = assignedByMe.find(
+      (a) => a.id === focusedEntityId || a.task_id === focusedEntityId
+    );
+    if (outgoingAsg) {
+      return {
+        title: outgoingAsg.task?.title || outgoingAsg.task_title || 'Assigned Task',
+        description: outgoingAsg.task?.description ?? outgoingAsg.task_description ?? '',
+        kindLabel: 'Assigned Task',
+        statusLabel: STATUS_LABELS[outgoingAsg.status],
+        statusClass: outgoingAsg.status,
+        fromLabel: 'Assigned By',
+        fromValue: 'You',
+        toLabel: 'Assigned To',
+        toValue: outgoingAsg.assignee?.display_name || 'Friend',
+        sentOrCreatedAt: outgoingAsg.assigned_at.slice(0, 10),
+        dueDate: outgoingAsg.due_date || outgoingAsg.task?.due_date || null,
+        completedAt: outgoingAsg.completed_at ? outgoingAsg.completed_at.slice(0, 10) : null,
+      };
+    }
+
+    const sharedFromFriend = friendSharedTasks.find((t) => t.id === focusedEntityId);
+    if (sharedFromFriend) {
+      return {
+        title: sharedFromFriend.title,
+        description: sharedFromFriend.description || '',
+        kindLabel: 'Shared Personal Task',
+        statusLabel: sharedFromFriend.is_completed ? 'Completed' : 'Active',
+        statusClass: sharedFromFriend.is_completed ? 'completed' : 'accepted',
+        fromLabel: 'Shared By',
+        fromValue: sharedFromFriend.owner_profile?.display_name || 'Friend',
+        toLabel: 'Shared With',
+        toValue: 'You (View-only)',
+        sentOrCreatedAt: sharedFromFriend.created_at.slice(0, 10),
+        dueDate: sharedFromFriend.due_date,
+        completedAt: sharedFromFriend.completed_at
+          ? sharedFromFriend.completed_at.slice(0, 10)
+          : null,
+      };
+    }
+
+    const sharedByMeTask = sharedPersonalByMe.find((t) => t.id === focusedEntityId);
+    if (sharedByMeTask) {
+      const names = (sharedByMeTask.shares || [])
+        .map((s) => s.recipient?.display_name || 'Friend')
+        .join(', ');
+      return {
+        title: sharedByMeTask.title,
+        description: sharedByMeTask.description || '',
+        kindLabel: 'Shared Personal Task',
+        statusLabel: sharedByMeTask.is_completed ? 'Completed' : 'Active',
+        statusClass: sharedByMeTask.is_completed ? 'completed' : 'accepted',
+        fromLabel: 'Shared By',
+        fromValue: 'You',
+        toLabel: 'Shared With',
+        toValue: names || 'Accepted connections',
+        sentOrCreatedAt: sharedByMeTask.created_at.slice(0, 10),
+        dueDate: sharedByMeTask.due_date,
+        completedAt: sharedByMeTask.completed_at
+          ? sharedByMeTask.completed_at.slice(0, 10)
+          : null,
+      };
+    }
+
+    return null;
+  }, [
+    focusedEntityId,
+    assignedToMe,
+    assignedByMe,
+    friendSharedTasks,
+    sharedPersonalByMe,
+  ]);
+
+  const activeDetailTarget = detailTarget ?? focusedDetailTarget;
+
+  const closeDetailModal = () => {
+    setDetailTarget(null);
+    onClearFocusedEntity?.();
+  };
 
   const pendingIncomingCount = assignedToMe.filter(
     (a) => a.status === 'pending_acceptance'
@@ -195,9 +323,17 @@ export function SharedTasksTab({
             ) : (
               <div className="tc-list">
                 {assignedToMe.map((a) => {
-                  const title = a.task?.title || 'Assigned Task';
-                  const desc = a.task?.description || '';
-                  const dueDate = a.due_date || a.task?.due_date;
+                  const resolvedTitle =
+                    a.task?.title || a.task_title || 'Assigned Task';
+                  const resolvedDesc =
+                    a.task?.description ?? a.task_description ?? '';
+                  const missingTaskJoin = !a.task && !a.task_title;
+                  const dueDate = a.due_date || a.task?.due_date || null;
+                  const assignerName =
+                    a.assigner?.display_name ||
+                    a.task?.owner_profile?.display_name ||
+                    'Friend';
+                  const assigneeName = a.assignee?.display_name || 'You';
 
                   return (
                     <div
@@ -211,19 +347,28 @@ export function SharedTasksTab({
                               a.status === 'completed' ? ' done' : ''
                             }`}
                           >
-                            {title}
+                            {resolvedTitle}
                           </span>
-                          <span className="tc-kind-badge assigned">Assigned</span>
+                          <span className="tc-kind-badge assigned">
+                            Assigned by {assignerName}
+                          </span>
                           <span className={`tc-status-badge ${a.status}`}>
                             {STATUS_LABELS[a.status]}
                           </span>
                         </div>
 
-                        {desc && <p className="tc-task-desc">{desc}</p>}
+                        {resolvedDesc ? (
+                          <p className="tc-task-desc">{resolvedDesc}</p>
+                        ) : missingTaskJoin ? (
+                          <p className="tc-task-desc" style={{ color: 'var(--warning)' }}>
+                            Full task details could not be loaded. Please apply{' '}
+                            <code>supabase/task_connect_shared_visibility_fix.sql</code> in Supabase SQL Editor.
+                          </p>
+                        ) : null}
 
                         <div className="tc-task-meta">
                           <span>
-                            Assigned by <strong>{a.assigner?.display_name || 'Friend'}</strong>
+                            Assigned by <strong>{assignerName}</strong>
                           </span>
                           <span>· Sent {formatEntryDate(a.assigned_at.slice(0, 10))}</span>
                           {dueDate && <span>· Due {formatEntryDate(dueDate)}</span>}
@@ -236,6 +381,31 @@ export function SharedTasksTab({
                       </div>
 
                       <div className="tc-row-actions">
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() =>
+                            setDetailTarget({
+                              title: resolvedTitle,
+                              description: resolvedDesc,
+                              kindLabel: 'Assigned Task',
+                              statusLabel: STATUS_LABELS[a.status],
+                              statusClass: a.status,
+                              fromLabel: 'Assigned By',
+                              fromValue: assignerName,
+                              toLabel: 'Assigned To',
+                              toValue: assigneeName,
+                              sentOrCreatedAt: a.assigned_at.slice(0, 10),
+                              dueDate,
+                              completedAt: a.completed_at ? a.completed_at.slice(0, 10) : null,
+                              missingDetailsHint: missingTaskJoin,
+                            })
+                          }
+                          title="View complete task details"
+                        >
+                          <Eye size={13} /> Details
+                        </button>
+
                         {a.status === 'pending_acceptance' && (
                           <>
                             <button
@@ -336,44 +506,74 @@ export function SharedTasksTab({
               </div>
             ) : (
               <div className="tc-list">
-                {friendSharedTasks.map((task) => (
-                  <div
-                    key={task.id}
-                    className={`tc-task-card${task.is_completed ? ' completed' : ''}`}
-                  >
-                    <div className="tc-task-body">
-                      <div className="tc-task-top">
-                        <span className={`tc-task-title${task.is_completed ? ' done' : ''}`}>
-                          {task.title}
-                        </span>
-                        <span className="tc-vis-badge shared">
-                          <Users size={11} /> Shared by{' '}
-                          {task.owner_profile?.display_name || 'Friend'}
-                        </span>
-                        <span
-                          className={`tc-status-badge ${
-                            task.is_completed ? 'completed' : 'accepted'
-                          }`}
-                        >
-                          {task.is_completed ? 'Completed' : 'Active'}
-                        </span>
-                      </div>
-                      {task.description && (
-                        <p className="tc-task-desc">{task.description}</p>
-                      )}
-                      <div className="tc-task-meta">
-                        <span>Creator: {task.owner_profile?.display_name || 'Friend'}</span>
-                        <span>· Added {formatEntryDate(task.created_at.slice(0, 10))}</span>
-                        {task.due_date && <span>· Due {formatEntryDate(task.due_date)}</span>}
-                        {task.completed_at && (
-                          <span>
-                            · Completed {formatEntryDate(task.completed_at.slice(0, 10))}
+                {friendSharedTasks.map((task) => {
+                  const sharedByName = task.owner_profile?.display_name || 'Friend';
+                  return (
+                    <div
+                      key={task.id}
+                      className={`tc-task-card${task.is_completed ? ' completed' : ''}`}
+                    >
+                      <div className="tc-task-body">
+                        <div className="tc-task-top">
+                          <span className={`tc-task-title${task.is_completed ? ' done' : ''}`}>
+                            {task.title}
                           </span>
+                          <span className="tc-vis-badge shared">
+                            <Users size={11} /> Shared by {sharedByName}
+                          </span>
+                          <span
+                            className={`tc-status-badge ${
+                              task.is_completed ? 'completed' : 'accepted'
+                            }`}
+                          >
+                            {task.is_completed ? 'Completed' : 'Active'}
+                          </span>
+                        </div>
+                        {task.description && (
+                          <p className="tc-task-desc">{task.description}</p>
                         )}
+                        <div className="tc-task-meta">
+                          <span>
+                            Shared by <strong>{sharedByName}</strong>
+                          </span>
+                          <span>· Added {formatEntryDate(task.created_at.slice(0, 10))}</span>
+                          {task.due_date && <span>· Due {formatEntryDate(task.due_date)}</span>}
+                          {task.completed_at && (
+                            <span>
+                              · Completed {formatEntryDate(task.completed_at.slice(0, 10))}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="tc-row-actions">
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() =>
+                            setDetailTarget({
+                              title: task.title,
+                              description: task.description || '',
+                              kindLabel: 'Shared Personal Task',
+                              statusLabel: task.is_completed ? 'Completed' : 'Active',
+                              statusClass: task.is_completed ? 'completed' : 'accepted',
+                              fromLabel: 'Shared By',
+                              fromValue: sharedByName,
+                              toLabel: 'Shared With',
+                              toValue: 'You (View-only)',
+                              sentOrCreatedAt: task.created_at.slice(0, 10),
+                              dueDate: task.due_date,
+                              completedAt: task.completed_at ? task.completed_at.slice(0, 10) : null,
+                            })
+                          }
+                          title="View complete task details"
+                        >
+                          <Eye size={13} /> Details
+                        </button>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -398,9 +598,10 @@ export function SharedTasksTab({
             ) : (
               <div className="tc-list">
                 {assignedByMe.map((a) => {
-                  const title = a.task?.title || 'Assigned Task';
-                  const desc = a.task?.description || '';
-                  const dueDate = a.due_date || a.task?.due_date;
+                  const title = a.task?.title || a.task_title || 'Assigned Task';
+                  const desc = a.task?.description ?? a.task_description ?? '';
+                  const dueDate = a.due_date || a.task?.due_date || null;
+                  const assigneeName = a.assignee?.display_name || 'Friend';
 
                   return (
                     <div
@@ -416,7 +617,7 @@ export function SharedTasksTab({
                           >
                             {title}
                           </span>
-                          <span className="tc-kind-badge assigned">Assigned</span>
+                          <span className="tc-kind-badge assigned">Assigned by me</span>
                           <span className={`tc-status-badge ${a.status}`}>
                             {STATUS_LABELS[a.status]}
                           </span>
@@ -426,7 +627,7 @@ export function SharedTasksTab({
 
                         <div className="tc-task-meta">
                           <span>
-                            Assigned to <strong>{a.assignee?.display_name || 'Friend'}</strong>
+                            Assigned to <strong>{assigneeName}</strong>
                           </span>
                           <span>· Sent {formatEntryDate(a.assigned_at.slice(0, 10))}</span>
                           {dueDate && <span>· Due {formatEntryDate(dueDate)}</span>}
@@ -439,6 +640,30 @@ export function SharedTasksTab({
                       </div>
 
                       <div className="tc-row-actions">
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() =>
+                            setDetailTarget({
+                              title,
+                              description: desc,
+                              kindLabel: 'Assigned Task',
+                              statusLabel: STATUS_LABELS[a.status],
+                              statusClass: a.status,
+                              fromLabel: 'Assigned By',
+                              fromValue: 'You',
+                              toLabel: 'Assigned To',
+                              toValue: assigneeName,
+                              sentOrCreatedAt: a.assigned_at.slice(0, 10),
+                              dueDate,
+                              completedAt: a.completed_at ? a.completed_at.slice(0, 10) : null,
+                            })
+                          }
+                          title="View complete task details"
+                        >
+                          <Eye size={13} /> Details
+                        </button>
+
                         {a.task && (
                           <button
                             type="button"
@@ -533,11 +758,40 @@ export function SharedTasksTab({
                             Shared with:{' '}
                             <strong>{recipientNames || 'Accepted connections'}</strong>
                           </span>
+                          <span>· Added {formatEntryDate(task.created_at.slice(0, 10))}</span>
                           {task.due_date && <span>· Due {formatEntryDate(task.due_date)}</span>}
+                          {task.completed_at && (
+                            <span>
+                              · Completed {formatEntryDate(task.completed_at.slice(0, 10))}
+                            </span>
+                          )}
                         </div>
                       </div>
 
                       <div className="tc-row-actions">
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() =>
+                            setDetailTarget({
+                              title: task.title,
+                              description: task.description || '',
+                              kindLabel: 'Shared Personal Task',
+                              statusLabel: task.is_completed ? 'Completed' : 'Active',
+                              statusClass: task.is_completed ? 'completed' : 'accepted',
+                              fromLabel: 'Shared By',
+                              fromValue: 'You',
+                              toLabel: 'Shared With',
+                              toValue: recipientNames || 'Accepted connections',
+                              sentOrCreatedAt: task.created_at.slice(0, 10),
+                              dueDate: task.due_date,
+                              completedAt: task.completed_at ? task.completed_at.slice(0, 10) : null,
+                            })
+                          }
+                          title="View complete task details"
+                        >
+                          <Eye size={13} /> Details
+                        </button>
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"
@@ -555,6 +809,72 @@ export function SharedTasksTab({
             )}
           </section>
         </>
+      )}
+
+      {/* Full Task Details Modal */}
+      {activeDetailTarget && (
+        <Modal title="Shared Task Details" onClose={closeDetailModal}>
+          <div className="tc-task-detail-box">
+            <div className="tc-task-top">
+              <h3 className="tc-task-detail-title">{activeDetailTarget.title}</h3>
+              <span className="tc-kind-badge assigned">{activeDetailTarget.kindLabel}</span>
+              <span className={`tc-status-badge ${activeDetailTarget.statusClass}`}>
+                {activeDetailTarget.statusLabel}
+              </span>
+            </div>
+
+            {activeDetailTarget.description ? (
+              <div className="tc-task-detail-desc">{activeDetailTarget.description}</div>
+            ) : activeDetailTarget.missingDetailsHint ? (
+              <div className="tc-task-detail-desc" style={{ color: 'var(--warning)' }}>
+                Task details are currently restricted by an older database policy. Run{' '}
+                <code>supabase/task_connect_shared_visibility_fix.sql</code> in Supabase SQL
+                Editor to unlock full shared task details.
+              </div>
+            ) : (
+              <div className="tc-task-detail-desc" style={{ color: 'var(--text-muted)' }}>
+                No description was added to this task.
+              </div>
+            )}
+
+            <div className="tc-task-detail-grid">
+              <div>
+                <strong>{activeDetailTarget.fromLabel}</strong>
+                <span>{activeDetailTarget.fromValue}</span>
+              </div>
+              <div>
+                <strong>{activeDetailTarget.toLabel}</strong>
+                <span>{activeDetailTarget.toValue}</span>
+              </div>
+              <div>
+                <strong>Created / Sent</strong>
+                <span>{formatEntryDate(activeDetailTarget.sentOrCreatedAt)}</span>
+              </div>
+              <div>
+                <strong>Due Date</strong>
+                <span>
+                  {activeDetailTarget.dueDate ? formatEntryDate(activeDetailTarget.dueDate) : 'No due date'}
+                </span>
+              </div>
+              {activeDetailTarget.completedAt && (
+                <div>
+                  <strong>Completed</strong>
+                  <span>{formatEntryDate(activeDetailTarget.completedAt)}</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="modal-actions" style={{ marginTop: '1rem' }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={closeDetailModal}
+            >
+              Close
+            </button>
+          </div>
+        </Modal>
       )}
 
       {/* Edit Task Modal (Creator Only) */}

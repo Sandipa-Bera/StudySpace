@@ -70,6 +70,8 @@ export interface TcTaskAssignment {
   assigned_at: string;
   completed_at: string | null;
   updated_at: string;
+  task_title?: string | null;
+  task_description?: string | null;
   task?: TcTask;
   assigner?: TcUserProfile;
   assignee?: TcUserProfile;
@@ -103,6 +105,7 @@ export type TcNotificationType =
   | 'task_declined'
   | 'task_completed'
   | 'task_updated'
+  | 'task_shared'
   | 'new_message';
 
 export interface TcNotification {
