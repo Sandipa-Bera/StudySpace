@@ -517,43 +517,45 @@ export function BucketListPage() {
               {pastOneOffDates.length > 0 && (
                 <div className="ed-past-dates-block">
                   <h4 className="ed-group-label">Earlier Moments ({pastOneOffDates.length})</h4>
-                  {pastOneOffDates.map(({ item }) => {
-                    const cat = DATE_CATEGORIES.find((c) => c.key === item.category) || DATE_CATEGORIES[5];
-                    return (
-                      <div key={item.id} className="ed-date-row past">
-                        <div className="ed-date-stamp" style={{ background: '#F3F0F4' }}>
-                          <span className="ed-date-stamp-emoji">{cat.emoji}</span>
-                        </div>
-                        <div className="ed-date-row-body">
-                          <h3 className="ed-date-row-title">{item.title}</h3>
-                          <div className="ed-date-row-meta">
-                            <span>{formatEntryDate(item.date)}</span>
-                            {item.description && <span>• {item.description}</span>}
+                  <div className="ed-past-dates-grid">
+                    {pastOneOffDates.map(({ item }) => {
+                      const cat = DATE_CATEGORIES.find((c) => c.key === item.category) || DATE_CATEGORIES[5];
+                      return (
+                        <div key={item.id} className="ed-date-row past">
+                          <div className="ed-date-stamp" style={{ background: '#F3F0F4' }}>
+                            <span className="ed-date-stamp-emoji">{cat.emoji}</span>
+                          </div>
+                          <div className="ed-date-row-body">
+                            <h3 className="ed-date-row-title">{item.title}</h3>
+                            <div className="ed-date-row-meta">
+                              <span>{formatEntryDate(item.date)}</span>
+                              {item.description && <span>• {item.description}</span>}
+                            </div>
+                          </div>
+                          <div className="ed-envelope-actions">
+                            <button
+                              type="button"
+                              className="ed-icon-soft"
+                              onClick={() => openEditDate(item)}
+                              title="Edit"
+                            >
+                              <Pencil size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              className="ed-icon-soft danger"
+                              onClick={() =>
+                                setDeleteTarget({ kind: 'date', id: item.id, title: item.title })
+                              }
+                              title="Delete"
+                            >
+                              <Trash2 size={13} />
+                            </button>
                           </div>
                         </div>
-                        <div className="ed-envelope-actions">
-                          <button
-                            type="button"
-                            className="ed-icon-soft"
-                            onClick={() => openEditDate(item)}
-                            title="Edit"
-                          >
-                            <Pencil size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            className="ed-icon-soft danger"
-                            onClick={() =>
-                              setDeleteTarget({ kind: 'date', id: item.id, title: item.title })
-                            }
-                            title="Delete"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>

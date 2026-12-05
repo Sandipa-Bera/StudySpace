@@ -6,6 +6,7 @@ import {
   Users,
   MessageSquare,
   Bell,
+  ArrowLeft,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../hooks/useAuth';
@@ -47,8 +48,17 @@ export function TaskConnectPage() {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [activeTab, setActiveTab] = useState<TcTabKey>('my_tasks');
+  const [lastNonMessengerTab, setLastNonMessengerTab] =
+    useState<Exclude<TcTabKey, 'messenger'>>('my_tasks');
   const [sharedSubSection, setSharedSubSection] =
     useState<SharedSubSection>('shared_with_me');
+
+  const selectTab = (nextTab: TcTabKey) => {
+    if (nextTab !== 'messenger') {
+      setLastNonMessengerTab(nextTab);
+    }
+    setActiveTab(nextTab);
+  };
   const [loading, setLoading] = useState(true);
   const [setupError, setSetupError] = useState('');
 
@@ -453,6 +463,29 @@ export function TaskConnectPage() {
             Private &amp; shared tasks, friend assignments, and 1-on-1 chat.
           </p>
         </div>
+
+        <button
+          type="button"
+          className={`tc-mobile-messenger-btn${activeTab === 'messenger' ? ' active' : ''}`}
+          onClick={() =>
+            selectTab(activeTab === 'messenger' ? lastNonMessengerTab : 'messenger')
+          }
+          aria-label={
+            activeTab === 'messenger'
+              ? 'Back to Task Connect'
+              : unreadMessagesCount > 0
+              ? `Open Messenger (${unreadMessagesCount} unread)`
+              : 'Open Messenger'
+          }
+          title={activeTab === 'messenger' ? 'Back to Task Connect' : 'Messenger'}
+        >
+          <MessageSquare size={18} />
+          {unreadMessagesCount > 0 && (
+            <span className="tc-mobile-messenger-badge">
+              {unreadMessagesCount > 99 ? '99+' : unreadMessagesCount}
+            </span>
+          )}
+        </button>
       </header>
 
       {/* Minimal Navigation Tabs */}
@@ -461,8 +494,10 @@ export function TaskConnectPage() {
           <button
             key={t.key}
             type="button"
-            className={`tc-tab${activeTab === t.key ? ' active' : ''}`}
-            onClick={() => setActiveTab(t.key)}
+            className={`tc-tab${t.key === 'messenger' ? ' tc-tab-messenger' : ''}${
+              activeTab === t.key ? ' active' : ''
+            }`}
+            onClick={() => selectTab(t.key)}
           >
             {t.icon}
             <span>{t.label}</span>
@@ -519,18 +554,30 @@ export function TaskConnectPage() {
           )}
 
           {activeTab === 'messenger' && (
-            <MessengerTab
-              currentUserId={user.id}
-              acceptedConnections={acceptedConnections}
-              conversations={conversations}
-              selectedConversationId={selectedConvId}
-              conversationAccessError={convAccessError}
-              onSelectConversation={(convId) => {
-                setConvAccessError('');
-                setSelectedConvId(convId);
-              }}
-              onRefreshConversations={refreshConversations}
-            />
+            <>
+              <div className="tc-mobile-messenger-bar">
+                <button
+                  type="button"
+                  className="tc-mobile-back-btn"
+                  onClick={() => setActiveTab(lastNonMessengerTab)}
+                >
+                  <ArrowLeft size={14} />
+                  <span>Back to Task Connect</span>
+                </button>
+              </div>
+              <MessengerTab
+                currentUserId={user.id}
+                acceptedConnections={acceptedConnections}
+                conversations={conversations}
+                selectedConversationId={selectedConvId}
+                conversationAccessError={convAccessError}
+                onSelectConversation={(convId) => {
+                  setConvAccessError('');
+                  setSelectedConvId(convId);
+                }}
+                onRefreshConversations={refreshConversations}
+              />
+            </>
           )}
 
           {activeTab === 'notifications' && (

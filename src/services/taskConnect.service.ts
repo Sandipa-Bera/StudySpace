@@ -16,17 +16,27 @@ import type {
 } from '../types';
 
 function formatTcError(err: unknown, fallback: string): Error {
-  const e = err as { code?: string; message?: string };
+  const e = err as { code?: string; message?: string; details?: string; hint?: string };
   const msg = e?.message || '';
-  if (e?.code === '42P01' || e?.code === 'PGRST205' || msg.includes('schema cache')) {
+  if (e?.code === '42P01' || e?.code === 'PGRST205') {
     return new Error(
-      'Task Connect database tables are not set up yet. Please run supabase/task_connect_migration.sql in your Supabase SQL Editor.'
+      'Task Connect database tables are not set up yet. Please run the Task Connect SQL migration in your Supabase SQL Editor.'
     );
   }
   if (e?.code === '23505') {
     return new Error('A request or connection already exists with this user.');
   }
-  return new Error(msg || fallback);
+  if (e?.code === '42501' || msg.toLowerCase().includes('row-level security')) {
+    return new Error(
+      `Database permission blocked this action (${msg || 'RLS policy'}). Please run supabase/task_connect_task_assignment_fix.sql in your Supabase SQL Editor and confirm both users are connected.`
+    );
+  }
+  if (msg.includes('has no field "task_title"') || msg.includes('has no field "task_description"')) {
+    return new Error(
+      'Database trigger expects snapshot columns on tc_task_assignments. Run supabase/task_connect_task_assignment_fix.sql in your Supabase SQL Editor to add them.'
+    );
+  }
+  return new Error(msg || e?.details || fallback);
 }
 
 async function fetchProfilesMap(userIds: string[]): Promise<Map<string, TcUserProfile>> {
@@ -269,13 +279,42 @@ export const taskConnectService = {
       taskKind === 'personal' && (form.visibility === 'shared' || shareIds.length > 0)
         ? 'shared'
         : 'private';
+    const cleanTitle = form.title.trim();
+    const cleanDesc = form.description.trim();
+    const cleanDue = form.due_date || null;
+
+    if (taskKind === 'personal') {
+      const rpcRes = await supabase.rpc('tc_create_personal_task', {
+        p_title: cleanTitle,
+        p_description: cleanDesc,
+        p_visibility: effectiveVisibility,
+        p_due_date: cleanDue,
+        p_shared_with_ids: shareIds,
+      });
+
+      if (!rpcRes.error && Array.isArray(rpcRes.data) && rpcRes.data[0]) {
+        return rpcRes.data[0] as TcTask;
+      }
+
+      const rpcErrCode = (rpcRes.error as { code?: string } | null)?.code;
+      const rpcErrMsg = rpcRes.error?.message || '';
+      const rpcMissing =
+        rpcErrCode === '42883' ||
+        rpcErrCode === 'PGRST202' ||
+        rpcErrMsg.includes('Could not find the function') ||
+        rpcErrMsg.includes('does not exist');
+
+      if (rpcRes.error && !rpcMissing) {
+        throw formatTcError(rpcRes.error, 'Failed to create task.');
+      }
+    }
 
     const basePayload = {
       owner_id: userId,
-      title: form.title.trim(),
-      description: form.description.trim(),
+      title: cleanTitle,
+      description: cleanDesc,
       visibility: effectiveVisibility,
-      due_date: form.due_date || null,
+      due_date: cleanDue,
     };
 
     let res = await supabase
@@ -356,6 +395,27 @@ export const taskConnectService = {
       new Set(recipientIds.filter((id) => Boolean(id) && id !== ownerId))
     );
 
+    const rpcRes = await supabase.rpc('tc_set_task_shares', {
+      p_task_id: taskId,
+      p_recipient_ids: targetIds,
+    });
+
+    if (!rpcRes.error) {
+      return;
+    }
+
+    const rpcErrCode = (rpcRes.error as { code?: string } | null)?.code;
+    const rpcErrMsg = rpcRes.error?.message || '';
+    const rpcMissing =
+      rpcErrCode === '42883' ||
+      rpcErrCode === 'PGRST202' ||
+      rpcErrMsg.includes('Could not find the function') ||
+      rpcErrMsg.includes('does not exist');
+
+    if (!rpcMissing) {
+      throw formatTcError(rpcRes.error, 'Failed to update task sharing.');
+    }
+
     const { data: existingRows, error: fetchErr } = await supabase
       .from('tc_task_shares')
       .select('id, shared_with_id')
@@ -365,7 +425,7 @@ export const taskConnectService = {
     if (fetchErr) {
       throw formatTcError(
         fetchErr,
-        'Selective sharing requires running supabase/task_connect_tasks_separation_migration.sql.'
+        'Selective sharing requires running supabase/task_connect_task_assignment_fix.sql.'
       );
     }
 
@@ -389,13 +449,12 @@ export const taskConnectService = {
     if (toAdd.length > 0) {
       const { error: insErr } = await supabase
         .from('tc_task_shares')
-        .upsert(
+        .insert(
           toAdd.map((sharedWithId) => ({
             task_id: taskId,
             owner_id: ownerId,
             shared_with_id: sharedWithId,
-          })),
-          { onConflict: 'task_id,shared_with_id' }
+          }))
         );
       if (insErr) throw formatTcError(insErr, 'Failed to share task with selected connections.');
     }
@@ -558,8 +617,80 @@ export const taskConnectService = {
     description: string;
     dueDate?: string | null;
   }): Promise<TcTaskAssignment> {
+    if (!params.assignedBy || !params.assignedTo) {
+      throw new Error('Please choose a valid connected user to assign this task to.');
+    }
+    if (params.assignedBy === params.assignedTo) {
+      throw new Error('You cannot assign a task to yourself.');
+    }
+
     const cleanTitle = params.title.trim();
     const cleanDesc = params.description.trim();
+    if (!cleanTitle) {
+      throw new Error('Task title is required.');
+    }
+
+    interface RpcCreatedAssignmentRow {
+      assignment_id: string;
+      task_id: string;
+      assigned_by: string;
+      assigned_to: string;
+      status: TcAssignmentStatus;
+      due_date: string | null;
+      assigned_at: string;
+      updated_at: string;
+      task_title: string;
+      task_description: string;
+    }
+
+    const rpcRes = await supabase.rpc('tc_create_and_assign_task', {
+      p_assigned_to: params.assignedTo,
+      p_title: cleanTitle,
+      p_description: cleanDesc,
+      p_due_date: params.dueDate || null,
+    });
+
+    if (!rpcRes.error && Array.isArray(rpcRes.data) && rpcRes.data[0]) {
+      const r = rpcRes.data[0] as RpcCreatedAssignmentRow;
+      return {
+        id: r.assignment_id,
+        task_id: r.task_id,
+        assigned_by: r.assigned_by,
+        assigned_to: r.assigned_to,
+        status: r.status,
+        due_date: r.due_date,
+        assigned_at: r.assigned_at,
+        completed_at: null,
+        updated_at: r.updated_at,
+        task_title: r.task_title,
+        task_description: r.task_description,
+        task: {
+          id: r.task_id,
+          owner_id: r.assigned_by,
+          task_kind: 'assigned',
+          title: r.task_title,
+          description: r.task_description,
+          visibility: 'private',
+          is_completed: false,
+          due_date: r.due_date,
+          completed_at: null,
+          created_at: r.assigned_at,
+          updated_at: r.updated_at,
+        },
+      };
+    }
+
+    const rpcErrCode = (rpcRes.error as { code?: string } | null)?.code;
+    const rpcErrMsg = rpcRes.error?.message || '';
+    const rpcMissing =
+      rpcErrCode === '42883' ||
+      rpcErrCode === 'PGRST202' ||
+      rpcErrMsg.includes('Could not find the function') ||
+      rpcErrMsg.includes('does not exist');
+
+    if (rpcRes.error && !rpcMissing) {
+      throw formatTcError(rpcRes.error, 'Failed to assign task.');
+    }
 
     const createdTask = await this.createTask(
       params.assignedBy,
@@ -573,7 +704,7 @@ export const taskConnectService = {
     );
 
     try {
-      return await this.assignTask({
+      const assignment = await this.assignTask({
         taskId: createdTask.id,
         assignedBy: params.assignedBy,
         assignedTo: params.assignedTo,
@@ -581,6 +712,10 @@ export const taskConnectService = {
         taskTitle: cleanTitle,
         taskDescription: cleanDesc,
       });
+      return {
+        ...assignment,
+        task: assignment.task || createdTask,
+      };
     } catch (err) {
       // Clean up orphan assigned task if assignment insert failed validation
       await supabase.from('tc_tasks').delete().eq('id', createdTask.id);
@@ -616,15 +751,23 @@ export const taskConnectService = {
     let res = await supabase
       .from('tc_task_assignments')
       .insert(withSnapshot)
-      .select('*, task:tc_tasks(*)')
+      .select('*')
       .single();
 
+    const errMsg = res.error?.message || '';
+    const isMissingSnapColumn =
+      res.error &&
+      (res.error.code === '42703' ||
+        res.error.code === 'PGRST204' ||
+        errMsg.includes('task_title') ||
+        errMsg.includes('task_description'));
+
     // Fallback cleanly if snapshot columns haven't been migrated yet
-    if (res.error && (res.error.code === '42703' || res.error.code === 'PGRST204')) {
+    if (isMissingSnapColumn) {
       res = await supabase
         .from('tc_task_assignments')
         .insert(baseInsert)
-        .select('*, task:tc_tasks(*)')
+        .select('*')
         .single();
     }
 
