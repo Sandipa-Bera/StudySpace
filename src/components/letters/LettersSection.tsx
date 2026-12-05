@@ -983,70 +983,88 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
                         }
                       }}
                     >
-                      <div className="ed-friend-note-main">
+                      <div className="ed-friend-card-header">
                         <div className="ed-friend-note-top">
                           <span className="ed-friend-to">To {letter.recipient}</span>
                           {letter.sender && (
                             <span className="ed-friend-from">from {letter.sender}</span>
                           )}
-                          <span className="ed-friend-date">
-                            • {formatEntryDate(letter.created_at.slice(0, 10))}
-                          </span>
                         </div>
+                        <span className="ed-friend-date">
+                          {formatEntryDate(letter.created_at.slice(0, 10))}
+                        </span>
+                      </div>
+
+                      <div className="ed-friend-note-main">
                         {letter.title && (
                           <div className="ed-friend-title">{letter.title}</div>
                         )}
                         <p className="ed-friend-excerpt">{letter.content}</p>
-                        {(letter.photos?.length > 0 || letter.stickers?.length > 0) && (
-                          <div className="ed-friend-tags">
-                            {letter.photos?.length > 0 && (
-                              <span>📷 {letter.photos.length} photo{letter.photos.length === 1 ? '' : 's'}</span>
-                            )}
-                            {letter.stickers?.length > 0 && (
-                              <span>✨ {letter.stickers.length} sticker{letter.stickers.length === 1 ? '' : 's'}</span>
-                            )}
-                          </div>
-                        )}
                       </div>
 
-                      <div
-                        className="ed-envelope-actions"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          className="ed-icon-soft"
-                          onClick={() => handleShareFriendLetter(letter)}
-                          disabled={sharingLetterId === letter.id}
-                          title="Share to a Friend"
-                          aria-label="Share friend letter as image"
+                      <div className="ed-friend-card-footer">
+                        <div className="ed-friend-tags">
+                          {letter.photos?.length > 0 && (
+                            <span>
+                              📷 {letter.photos.length} photo
+                              {letter.photos.length === 1 ? '' : 's'}
+                            </span>
+                          )}
+                          {letter.stickers?.length > 0 && (
+                            <span>
+                              ✨ {letter.stickers.length} sticker
+                              {letter.stickers.length === 1 ? '' : 's'}
+                            </span>
+                          )}
+                          {!(letter.photos?.length > 0) && !(letter.stickers?.length > 0) && (
+                            <span className="ed-friend-paper-label">
+                              {(letter.paper_style || 'cream').replace(/^./, (c) =>
+                                c.toUpperCase()
+                              )}{' '}
+                              stationery
+                            </span>
+                          )}
+                        </div>
+
+                        <div
+                          className="ed-envelope-actions"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          <Share2 size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          className="ed-icon-soft"
-                          onClick={() => openFriendEdit(letter)}
-                          title="Edit letter"
-                          aria-label="Edit friend letter"
-                        >
-                          <Pencil size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          className="ed-icon-soft danger"
-                          onClick={() =>
-                            setDeleteConfirm({
-                              kind: 'friend',
-                              id: letter.id,
-                              title: letter.title || `Letter to ${letter.recipient}`,
-                            })
-                          }
-                          title="Delete letter"
-                          aria-label="Delete friend letter"
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                          <button
+                            type="button"
+                            className="ed-icon-soft"
+                            onClick={() => handleShareFriendLetter(letter)}
+                            disabled={sharingLetterId === letter.id}
+                            title="Share to a Friend"
+                            aria-label="Share friend letter as image"
+                          >
+                            <Share2 size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="ed-icon-soft"
+                            onClick={() => openFriendEdit(letter)}
+                            title="Edit letter"
+                            aria-label="Edit friend letter"
+                          >
+                            <Pencil size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="ed-icon-soft danger"
+                            onClick={() =>
+                              setDeleteConfirm({
+                                kind: 'friend',
+                                id: letter.id,
+                                title: letter.title || `Letter to ${letter.recipient}`,
+                              })
+                            }
+                            title="Delete letter"
+                            aria-label="Delete friend letter"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ))}

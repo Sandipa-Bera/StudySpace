@@ -376,126 +376,225 @@ export function HabitTrackerPage() {
             </div>
           </div>
         ) : (
-          <div className="hb-grid-scroll">
-            <table className="hb-grid-table">
-              <thead>
-                <tr>
-                  <th scope="col" className="hb-col-habit">
-                    Habit
-                  </th>
-                  {weekDays.map((day) => (
-                    <th
-                      key={day.iso}
-                      scope="col"
-                      className={`hb-col-day${day.isToday ? ' today' : ''}`}
-                      title={day.dayFull}
-                    >
-                      <span className="hb-day-name">{day.dayShort}</span>
-                      <span className="hb-day-num">{day.dayNumber}</span>
+          <>
+            <div className="hb-grid-scroll">
+              <table className="hb-grid-table">
+                <thead>
+                  <tr>
+                    <th scope="col" className="hb-col-habit">
+                      Habit
                     </th>
-                  ))}
-                  <th scope="col" className="hb-col-actions">
-                    Week
-                  </th>
-                </tr>
-              </thead>
+                    {weekDays.map((day) => (
+                      <th
+                        key={day.iso}
+                        scope="col"
+                        className={`hb-col-day${day.isToday ? ' today' : ''}`}
+                        title={day.dayFull}
+                      >
+                        <span className="hb-day-name">{day.dayShort}</span>
+                        <span className="hb-day-num">{day.dayNumber}</span>
+                      </th>
+                    ))}
+                    <th scope="col" className="hb-col-actions">
+                      Week
+                    </th>
+                  </tr>
+                </thead>
 
-              <tbody>
-                {visibleHabits.map((habit) => {
-                  const accent = habit.color || '#C47E79';
-                  const rowCompleted = weekDays.reduce(
-                    (cnt, d) =>
-                      completionKeys.has(`${habit.id}:${d.iso}`) ? cnt + 1 : cnt,
-                    0
-                  );
+                <tbody>
+                  {visibleHabits.map((habit) => {
+                    const accent = habit.color || '#C47E79';
+                    const rowCompleted = weekDays.reduce(
+                      (cnt, d) =>
+                        completionKeys.has(`${habit.id}:${d.iso}`) ? cnt + 1 : cnt,
+                      0
+                    );
 
-                  return (
-                    <tr
-                      key={habit.id}
-                      className={`hb-row${habit.is_archived ? ' archived' : ''}`}
-                    >
-                      <td className="hb-cell-habit">
-                        <div className="hb-habit-label">
-                          <span
-                            className="hb-color-dot"
-                            style={{ backgroundColor: accent }}
-                            aria-hidden="true"
-                          />
-                          {habit.icon && (
-                            <span className="hb-habit-icon" aria-hidden="true">
-                              {habit.icon}
-                            </span>
-                          )}
-                          <span className="hb-habit-name">{habit.name}</span>
-                          {habit.is_archived && (
-                            <span className="hb-archived-tag">archived</span>
-                          )}
-                        </div>
-                      </td>
+                    return (
+                      <tr
+                        key={habit.id}
+                        className={`hb-row${habit.is_archived ? ' archived' : ''}`}
+                      >
+                        <td className="hb-cell-habit">
+                          <div className="hb-habit-label">
+                            <span
+                              className="hb-color-dot"
+                              style={{ backgroundColor: accent }}
+                              aria-hidden="true"
+                            />
+                            {habit.icon && (
+                              <span className="hb-habit-icon" aria-hidden="true">
+                                {habit.icon}
+                              </span>
+                            )}
+                            <span className="hb-habit-name">{habit.name}</span>
+                            {habit.is_archived && (
+                              <span className="hb-archived-tag">archived</span>
+                            )}
+                          </div>
+                        </td>
 
+                        {weekDays.map((day) => {
+                          const checked = completionKeys.has(`${habit.id}:${day.iso}`);
+                          return (
+                            <td
+                              key={day.iso}
+                              className={`hb-cell-check${day.isToday ? ' today' : ''}`}
+                            >
+                              <button
+                                type="button"
+                                className={`hb-checkbox${checked ? ' checked' : ''}`}
+                                style={
+                                  checked
+                                    ? {
+                                        backgroundColor: accent,
+                                        borderColor: accent,
+                                      }
+                                    : undefined
+                                }
+                                aria-pressed={checked}
+                                aria-label={`${
+                                  checked ? 'Undo' : 'Mark'
+                                } ${habit.name} for ${day.dayFull}, ${day.iso}`}
+                                onClick={() => handleToggleDay(habit.id, day.iso)}
+                              >
+                                {checked && <Check size={14} strokeWidth={2.75} />}
+                              </button>
+                            </td>
+                          );
+                        })}
+
+                        <td className="hb-cell-actions">
+                          <div className="hb-row-right">
+                            <span className="hb-row-tally">{rowCompleted}/7</span>
+                            {!habit.is_archived && (
+                              <div className="hb-row-btns">
+                                <button
+                                  type="button"
+                                  className="hb-icon-btn"
+                                  onClick={() => openEditModal(habit)}
+                                  aria-label={`Edit ${habit.name}`}
+                                  title="Edit habit"
+                                >
+                                  <Pencil size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="hb-icon-btn danger"
+                                  onClick={() => setHabitToDelete(habit)}
+                                  aria-label={`Delete ${habit.name}`}
+                                  title="Delete habit"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Compact 7-column card list on small mobile screens (no horizontal scroll) */}
+            <div className="hb-mobile-list">
+              {visibleHabits.map((habit) => {
+                const accent = habit.color || '#C47E79';
+                const rowCompleted = weekDays.reduce(
+                  (cnt, d) =>
+                    completionKeys.has(`${habit.id}:${d.iso}`) ? cnt + 1 : cnt,
+                  0
+                );
+
+                return (
+                  <div
+                    key={habit.id}
+                    className={`hb-mobile-card${habit.is_archived ? ' archived' : ''}`}
+                  >
+                    <div className="hb-mobile-card-top">
+                      <div className="hb-habit-label">
+                        <span
+                          className="hb-color-dot"
+                          style={{ backgroundColor: accent }}
+                          aria-hidden="true"
+                        />
+                        {habit.icon && (
+                          <span className="hb-habit-icon" aria-hidden="true">
+                            {habit.icon}
+                          </span>
+                        )}
+                        <span className="hb-habit-name">{habit.name}</span>
+                        {habit.is_archived && (
+                          <span className="hb-archived-tag">archived</span>
+                        )}
+                      </div>
+
+                      <div className="hb-row-right">
+                        <span className="hb-row-tally">{rowCompleted}/7</span>
+                        {!habit.is_archived && (
+                          <div className="hb-row-btns">
+                            <button
+                              type="button"
+                              className="hb-icon-btn"
+                              onClick={() => openEditModal(habit)}
+                              aria-label={`Edit ${habit.name}`}
+                              title="Edit habit"
+                            >
+                              <Pencil size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              className="hb-icon-btn danger"
+                              onClick={() => setHabitToDelete(habit)}
+                              aria-label={`Delete ${habit.name}`}
+                              title="Delete habit"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="hb-mobile-days">
                       {weekDays.map((day) => {
                         const checked = completionKeys.has(`${habit.id}:${day.iso}`);
                         return (
-                          <td
+                          <button
                             key={day.iso}
-                            className={`hb-cell-check${day.isToday ? ' today' : ''}`}
+                            type="button"
+                            className={`hb-mobile-day-btn${day.isToday ? ' today' : ''}${
+                              checked ? ' checked' : ''
+                            }`}
+                            style={
+                              checked
+                                ? {
+                                    backgroundColor: accent,
+                                    borderColor: accent,
+                                  }
+                                : undefined
+                            }
+                            aria-pressed={checked}
+                            aria-label={`${
+                              checked ? 'Undo' : 'Mark'
+                            } ${habit.name} for ${day.dayFull}, ${day.iso}`}
+                            onClick={() => handleToggleDay(habit.id, day.iso)}
                           >
-                            <button
-                              type="button"
-                              className={`hb-checkbox${checked ? ' checked' : ''}`}
-                              style={
-                                checked
-                                  ? {
-                                      backgroundColor: accent,
-                                      borderColor: accent,
-                                    }
-                                  : undefined
-                              }
-                              aria-pressed={checked}
-                              aria-label={`${
-                                checked ? 'Undo' : 'Mark'
-                              } ${habit.name} for ${day.dayFull}, ${day.iso}`}
-                              onClick={() => handleToggleDay(habit.id, day.iso)}
-                            >
-                              {checked && <Check size={14} strokeWidth={2.75} />}
-                            </button>
-                          </td>
+                            <span className="hb-mobile-day-lbl">{day.dayShort.slice(0, 1)}</span>
+                            <span className="hb-mobile-day-num">
+                              {checked ? <Check size={12} strokeWidth={2.75} /> : day.dayNumber}
+                            </span>
+                          </button>
                         );
                       })}
-
-                      <td className="hb-cell-actions">
-                        <div className="hb-row-right">
-                          <span className="hb-row-tally">{rowCompleted}/7</span>
-                          {!habit.is_archived && (
-                            <div className="hb-row-btns">
-                              <button
-                                type="button"
-                                className="hb-icon-btn"
-                                onClick={() => openEditModal(habit)}
-                                aria-label={`Edit ${habit.name}`}
-                                title="Edit habit"
-                              >
-                                <Pencil size={13} />
-                              </button>
-                              <button
-                                type="button"
-                                className="hb-icon-btn danger"
-                                onClick={() => setHabitToDelete(habit)}
-                                aria-label={`Delete ${habit.name}`}
-                                title="Delete habit"
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
         )}
       </section>
 
