@@ -5,7 +5,6 @@ import { useAuth } from '../hooks/useAuth';
 import { useJournal } from '../context/JournalContext';
 import { bucketService, getNextOccurrenceInfo } from '../services/bucket.service';
 import { LettersSection } from '../components/letters/LettersSection';
-import { LoadingState } from '../components/ui/LoadingState';
 import { getGreeting } from '../utils/greeting';
 import { formatShortDate } from '../utils/date';
 import { resolveMoodDisplay } from '../components/journal/moodConstants';
@@ -14,11 +13,14 @@ import type { BucketListItem, ImportantDateItem } from '../types';
 export function DashboardPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const { entries, loading: journalLoading } = useJournal();
+  const { entries } = useJournal();
 
-  const [dates, setDates] = useState<ImportantDateItem[]>([]);
-  const [dreams, setDreams] = useState<BucketListItem[]>([]);
-  const [loadingExtras, setLoadingExtras] = useState(true);
+  const [dates, setDates] = useState<ImportantDateItem[]>(() =>
+    user ? bucketService.getCachedImportantDates(user.id) : []
+  );
+  const [dreams, setDreams] = useState<BucketListItem[]>(() =>
+    user ? bucketService.getCachedBucketItems(user.id) : []
+  );
 
   const displayName =
     (user as { user_metadata?: { display_name?: string } } | null)?.user_metadata?.display_name ||
@@ -27,18 +29,24 @@ export function DashboardPage() {
 
   useEffect(() => {
     if (!user) return;
-    Promise.all([
-      bucketService.getImportantDates(user.id).catch(() => []),
-      bucketService.getBucketItems(user.id).catch(() => []),
-    ])
-      .then(([dList, bList]) => {
-        setDates(dList);
-        setDreams(bList);
-      })
-      .finally(() => setLoadingExtras(false));
-  }, [user]);
+    const cachedDates = bucketService.getCachedImportantDates(user.id);
+    const cachedDreams = bucketService.getCachedBucketItems(user.id);
+    if (cachedDates.length > 0) setDates(cachedDates);
+    if (cachedDreams.length > 0) setDreams(cachedDreams);
 
-  if (loadingExtras && journalLoading && entries.length === 0) return <LoadingState />;
+    let active = true;
+    Promise.all([
+      bucketService.getImportantDates(user.id).catch(() => cachedDates),
+      bucketService.getBucketItems(user.id).catch(() => cachedDreams),
+    ]).then(([dList, bList]) => {
+      if (!active) return;
+      setDates(dList);
+      setDreams(bList);
+    });
+    return () => {
+      active = false;
+    };
+  }, [user]);
 
   const todayFormatted = new Date().toLocaleDateString('en-US', {
     weekday: 'long',

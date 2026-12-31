@@ -9,6 +9,12 @@ import type {
 
 const FUTURE_CACHE_PREFIX = 'studyspace_future_letters_v1_';
 const FRIEND_CACHE_PREFIX = 'studyspace_friend_letters_v1_';
+const LETTERS_TTL_MS = 30_000;
+
+const futureFreshAt = new Map<string, number>();
+const friendFreshAt = new Map<string, number>();
+const futureInFlight = new Map<string, Promise<FutureLetter[]>>();
+const friendInFlight = new Map<string, Promise<FriendLetter[]>>();
 
 function readLocal<T>(key: string): T[] {
   try {
@@ -37,31 +43,59 @@ function makeId(prefix: string): string {
 export const lettersService = {
   // ─── Future Me Letters ────────────────────────────────────
 
-  async getFutureLetters(userId: string): Promise<FutureLetter[]> {
+  getCachedFutureLetters(userId: string): FutureLetter[] {
+    return readLocal<FutureLetter>(`${FUTURE_CACHE_PREFIX}${userId}`).sort((a, b) =>
+      a.open_date.localeCompare(b.open_date)
+    );
+  },
+
+  getCachedFriendLetters(userId: string): FriendLetter[] {
+    return readLocal<FriendLetter>(`${FRIEND_CACHE_PREFIX}${userId}`).sort((a, b) =>
+      b.created_at.localeCompare(a.created_at)
+    );
+  },
+
+  async getFutureLetters(userId: string, force = false): Promise<FutureLetter[]> {
     const cacheKey = `${FUTURE_CACHE_PREFIX}${userId}`;
     const local = readLocal<FutureLetter>(cacheKey);
-
-    try {
-      const { data, error } = await supabase
-        .from('future_letters')
-        .select('*')
-        .eq('user_id', userId)
-        .order('open_date', { ascending: true });
-
-      if (!error && data) {
-        writeLocal(cacheKey, data as FutureLetter[]);
-        return data as FutureLetter[];
-      }
-    } catch {
-      // fallback to local cache
+    const freshUntil = (futureFreshAt.get(userId) || 0) + LETTERS_TTL_MS;
+    if (!force && local.length > 0 && Date.now() < freshUntil) {
+      return local.sort((a, b) => a.open_date.localeCompare(b.open_date));
     }
-    return local.sort((a, b) => a.open_date.localeCompare(b.open_date));
+
+    const existingReq = futureInFlight.get(userId);
+    if (existingReq) return existingReq;
+
+    const req = (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('future_letters')
+          .select('*')
+          .eq('user_id', userId)
+          .order('open_date', { ascending: true });
+
+        if (!error && data) {
+          futureFreshAt.set(userId, Date.now());
+          writeLocal(cacheKey, data as FutureLetter[]);
+          return data as FutureLetter[];
+        }
+      } catch {
+        // fallback to local cache
+      }
+      return local.sort((a, b) => a.open_date.localeCompare(b.open_date));
+    })().finally(() => {
+      futureInFlight.delete(userId);
+    });
+
+    futureInFlight.set(userId, req);
+    return req;
   },
 
   async createFutureLetter(userId: string, form: FutureLetterForm): Promise<FutureLetter> {
     const now = new Date().toISOString();
     const today = now.slice(0, 10);
     const cacheKey = `${FUTURE_CACHE_PREFIX}${userId}`;
+    futureFreshAt.delete(userId);
 
     const item: FutureLetter = {
       id: makeId('fl'),
@@ -120,6 +154,7 @@ export const lettersService = {
     }
 
     const cacheKey = `${FUTURE_CACHE_PREFIX}${userId}`;
+    futureFreshAt.delete(userId);
     const existing = readLocal<FutureLetter>(cacheKey);
     const idx = existing.findIndex((l) => l.id === id);
     const now = new Date().toISOString();
@@ -179,40 +214,56 @@ export const lettersService = {
 
   // ─── Friend Letters ───────────────────────────────────────
 
-  async getFriendLetters(userId: string): Promise<FriendLetter[]> {
+  async getFriendLetters(userId: string, force = false): Promise<FriendLetter[]> {
     const cacheKey = `${FRIEND_CACHE_PREFIX}${userId}`;
     const local = readLocal<FriendLetter>(cacheKey);
-
-    try {
-      const { data, error } = await supabase
-        .from('friend_letters')
-        .select('*')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false });
-
-      if (!error && data) {
-        // Preserve local storageKeys/urls if needed
-        const localMap = new Map(local.map((l) => [l.id, l]));
-        const merged = (data as FriendLetter[]).map((remote) => {
-          const cached = localMap.get(remote.id);
-          return {
-            ...remote,
-            photos: remote.photos?.length ? remote.photos : cached?.photos || [],
-            stickers: remote.stickers?.length ? remote.stickers : cached?.stickers || [],
-          };
-        });
-        writeLocal(cacheKey, merged);
-        return merged;
-      }
-    } catch {
-      // fallback to local
+    const freshUntil = (friendFreshAt.get(userId) || 0) + LETTERS_TTL_MS;
+    if (!force && local.length > 0 && Date.now() < freshUntil) {
+      return local.sort((a, b) => b.created_at.localeCompare(a.created_at));
     }
-    return local.sort((a, b) => b.created_at.localeCompare(a.created_at));
+
+    const existingReq = friendInFlight.get(userId);
+    if (existingReq) return existingReq;
+
+    const req = (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('friend_letters')
+          .select('*')
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false });
+
+        if (!error && data) {
+          // Preserve local storageKeys/urls if needed
+          const localMap = new Map(local.map((l) => [l.id, l]));
+          const merged = (data as FriendLetter[]).map((remote) => {
+            const cached = localMap.get(remote.id);
+            return {
+              ...remote,
+              photos: remote.photos?.length ? remote.photos : cached?.photos || [],
+              stickers: remote.stickers?.length ? remote.stickers : cached?.stickers || [],
+            };
+          });
+          friendFreshAt.set(userId, Date.now());
+          writeLocal(cacheKey, merged);
+          return merged;
+        }
+      } catch {
+        // fallback to local
+      }
+      return local.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    })().finally(() => {
+      friendInFlight.delete(userId);
+    });
+
+    friendInFlight.set(userId, req);
+    return req;
   },
 
   async createFriendLetter(userId: string, form: FriendLetterForm): Promise<FriendLetter> {
     const now = new Date().toISOString();
     const cacheKey = `${FRIEND_CACHE_PREFIX}${userId}`;
+    friendFreshAt.delete(userId);
 
     const item: FriendLetter = {
       id: makeId('frl'),
@@ -271,6 +322,7 @@ export const lettersService = {
   ): Promise<FriendLetter> {
     const now = new Date().toISOString();
     const cacheKey = `${FRIEND_CACHE_PREFIX}${userId}`;
+    friendFreshAt.delete(userId);
     const existing = readLocal<FriendLetter>(cacheKey);
     const idx = existing.findIndex((l) => l.id === id);
 
@@ -328,6 +380,7 @@ export const lettersService = {
 
   async deleteFriendLetter(userId: string, id: string): Promise<void> {
     const cacheKey = `${FRIEND_CACHE_PREFIX}${userId}`;
+    friendFreshAt.delete(userId);
     const existing = readLocal<FriendLetter>(cacheKey);
     const target = existing.find((l) => l.id === id);
 

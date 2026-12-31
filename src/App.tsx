@@ -1,28 +1,31 @@
-import React, { useEffect } from 'react';
-import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import React, { Suspense, lazy, useEffect } from 'react';
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './hooks/useAuth';
-import { ToastProvider } from './hooks/useToast';
 import { ThemeProvider } from './hooks/useTheme';
+import { ToastProvider } from './hooks/useToast';
 import { JournalProvider } from './context/JournalContext';
 import { HabitProvider } from './context/HabitContext';
-import { AppLayout } from './layouts/AppLayout';
-import { AuthPage } from './pages/AuthPage';
-import { ResetPasswordPage } from './pages/ResetPasswordPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { JournalPage } from './pages/JournalPage';
-import { LettersPage } from './pages/LettersPage';
-import { BucketListPage } from './pages/BucketListPage';
-import { HabitTrackerPage } from './pages/HabitTrackerPage';
-import { TaskConnectPage } from './pages/TaskConnectPage';
-import { ActivityPage } from './pages/ActivityPage';
-import { SettingsPage } from './pages/SettingsPage';
 import { LoadingState } from './components/ui/LoadingState';
+import { AppLayout } from './layouts/AppLayout';
 import {
   pushNotificationsService,
   sanitizeTaskConnectRoute,
 } from './services/pushNotifications.service';
+import { routeLoaders } from './utils/routePrefetch';
 
-// ─── Auth callback detection helper ─────────────────────────
+const AuthPage = lazy(routeLoaders.auth);
+const ResetPasswordPage = lazy(routeLoaders.resetPassword);
+const DashboardPage = lazy(routeLoaders.dashboard);
+const JournalPage = lazy(routeLoaders.journal);
+const LettersPage = lazy(routeLoaders.letters);
+const BucketListPage = lazy(routeLoaders.bucketList);
+const HabitTrackerPage = lazy(routeLoaders.habits);
+const DaysInColoursPage = lazy(routeLoaders.daysInColours);
+const VideoDiaryPage = lazy(routeLoaders.videoDiary);
+const TaskConnectPage = lazy(routeLoaders.taskConnect);
+const ActivityPage = lazy(routeLoaders.activity);
+const SettingsPage = lazy(routeLoaders.settings);
+
 function hasAuthCallbackParams(search: string, hash: string): boolean {
   const s = new URLSearchParams(search);
   const h = new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash);
@@ -37,15 +40,16 @@ function hasAuthCallbackParams(search: string, hash: string): boolean {
   );
 }
 
-// ─── Protected Route ───────────────────────────────────────
-function ProtectedRoute({ children }: { children: React.ReactNode }) {
+/**
+ * Persistent protected shell: keeps AppLayout, Sidebar, MobileNav, and global Realtime
+ * badge subscription mounted across route transitions while lazy-loading pages inside.
+ */
+function ProtectedLayout() {
   const { user, loading, isPasswordRecovery } = useAuth();
   const location = useLocation();
   if (loading) return <LoadingState message="Loading StudySpace…" />;
   if (isPasswordRecovery) return <Navigate to="/reset-password" replace />;
   if (!user) {
-    // If a Supabase email verification or error redirect landed on '/' (e.g. Site URL fallback),
-    // preserve query/hash tokens by forwarding to /auth/callback instead of dropping them.
     if (hasAuthCallbackParams(location.search, location.hash)) {
       return <Navigate to={`/auth/callback${location.search}${location.hash}`} replace />;
     }
@@ -54,10 +58,16 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     }
     return <Navigate to="/auth" replace />;
   }
-  return <AppLayout>{children}</AppLayout>;
+
+  return (
+    <AppLayout>
+      <Suspense fallback={<LoadingState message="Opening section…" />}>
+        <Outlet />
+      </Suspense>
+    </AppLayout>
+  );
 }
 
-// ─── Public Route (redirect if authed) ────────────────────
 function PublicRoute({ children }: { children: React.ReactNode }) {
   const { user, loading, isPasswordRecovery } = useAuth();
   if (loading) return <LoadingState message="Loading StudySpace…" />;
@@ -73,7 +83,6 @@ function AppRoutes() {
   const navigate = useNavigate();
   const { user } = useAuth();
 
-  // Handle notification tap navigation sent from Service Worker, Web Notification, or Android APK
   useEffect(() => {
     const routeOrSave = (rawRoute: string) => {
       const safe = sanitizeTaskConnectRoute(rawRoute);
@@ -86,7 +95,6 @@ function AppRoutes() {
       }
     };
 
-    // Consume any cold-start notification tap from native Android WebView wrapper
     if (user) {
       const coldStartRoute = pushNotificationsService.consumePendingDeepLink();
       if (coldStartRoute) {
@@ -119,25 +127,31 @@ function AppRoutes() {
   }, [navigate, user]);
 
   return (
-    <Routes>
-      {/* ── Auth routes (public only) ── */}
-      <Route path="/auth" element={<PublicRoute><AuthPage /></PublicRoute>} />
-      <Route path="/auth/callback" element={<PublicRoute><AuthPage /></PublicRoute>} />
-      <Route path="/reset-password" element={<ResetPasswordPage />} />
+    <Suspense fallback={<LoadingState message="Loading StudySpace…" />}>
+      <Routes>
+        {/* ── Auth routes (public only) ── */}
+        <Route path="/auth" element={<PublicRoute><AuthPage /></PublicRoute>} />
+        <Route path="/auth/callback" element={<PublicRoute><AuthPage /></PublicRoute>} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
 
-      {/* ── Protected app routes ── */}
-      <Route path="/" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
-      <Route path="/journal" element={<ProtectedRoute><JournalPage /></ProtectedRoute>} />
-      <Route path="/letters" element={<ProtectedRoute><LettersPage /></ProtectedRoute>} />
-      <Route path="/bucket-list" element={<ProtectedRoute><BucketListPage /></ProtectedRoute>} />
-      <Route path="/habits" element={<ProtectedRoute><HabitTrackerPage /></ProtectedRoute>} />
-      <Route path="/task-connect" element={<ProtectedRoute><TaskConnectPage /></ProtectedRoute>} />
-      <Route path="/activity" element={<ProtectedRoute><ActivityPage /></ProtectedRoute>} />
-      <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+        {/* ── Protected app routes (persistent layout shell) ── */}
+        <Route element={<ProtectedLayout />}>
+          <Route path="/" element={<DashboardPage />} />
+          <Route path="/journal" element={<JournalPage />} />
+          <Route path="/letters" element={<LettersPage />} />
+          <Route path="/bucket-list" element={<BucketListPage />} />
+          <Route path="/habits" element={<HabitTrackerPage />} />
+          <Route path="/days-in-colours" element={<DaysInColoursPage />} />
+          <Route path="/video-diary" element={<VideoDiaryPage />} />
+          <Route path="/task-connect" element={<TaskConnectPage />} />
+          <Route path="/activity" element={<ActivityPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+        </Route>
 
-      {/* Fallback */}
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+        {/* ── Fallback ── */}
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </Suspense>
   );
 }
 

@@ -27,6 +27,18 @@ function base64UrlEncode(input: Uint8Array | string): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+function constantTimeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ab.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i++) {
+    diff |= ab[i] ^ bb[i];
+  }
+  return diff === 0;
+}
+
 async function getFirebaseAccessToken(serviceAccount: {
   client_email: string;
   private_key: string;
@@ -46,6 +58,7 @@ async function getFirebaseAccessToken(serviceAccount: {
 
   const signingInput = `${header}.${claim}`;
   const pemBody = serviceAccount.private_key
+    .replace(/\\n/g, '')
     .replace(/-----BEGIN PRIVATE KEY-----/g, '')
     .replace(/-----END PRIVATE KEY-----/g, '')
     .replace(/\s+/g, '');
@@ -102,7 +115,7 @@ Deno.serve(async (req) => {
   }
 
   try {
-    // 1. Fail-closed webhook authentication (never accept unauthenticated invocations)
+    // 1. Fail-closed webhook authentication (required because JWT gateway verification is disabled for Database Webhooks)
     const webhookSecret = Deno.env.get('TC_WEBHOOK_SECRET');
     if (!webhookSecret) {
       return new Response(
@@ -111,13 +124,48 @@ Deno.serve(async (req) => {
       );
     }
 
-    const providedSecret = req.headers.get('x-webhook-secret');
-    if (providedSecret !== webhookSecret) {
+    const providedSecret = req.headers.get('x-webhook-secret') ?? '';
+    if (!providedSecret || !constantTimeEqual(providedSecret, webhookSecret)) {
       return new Response('Unauthorized', { status: 401 });
     }
 
-    const payload = await req.json();
-    const webhookRecordId = payload?.record?.id as string | undefined;
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
+      return new Response(JSON.stringify({ skipped: true, reason: 'invalid_json_body' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    const payload = (Array.isArray(rawBody) ? rawBody[0] : rawBody) as Record<string, unknown> | null;
+
+    if (typeof payload?.type === 'string' && payload.type !== 'INSERT') {
+      return new Response(JSON.stringify({ skipped: true, reason: 'non_insert_event' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (typeof payload?.table === 'string' && payload.table !== 'tc_notifications') {
+      return new Response(JSON.stringify({ skipped: true, reason: 'unexpected_table' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    // Standard Supabase Database Webhooks send { type, table, schema, record: { id, ... }, old_record }
+    const nestedData = payload?.data as Record<string, unknown> | undefined;
+    const recordObj =
+      (payload?.record as Record<string, unknown> | undefined) ??
+      (nestedData?.record as Record<string, unknown> | undefined) ??
+      payload;
+    const webhookRecordId =
+      (typeof recordObj?.id === 'string' && recordObj.id.trim()) ||
+      (typeof payload?.notificationId === 'string' && payload.notificationId.trim()) ||
+      undefined;
+
     if (!webhookRecordId) {
       return new Response(JSON.stringify({ skipped: true, reason: 'missing_record_id' }), {
         status: 200,
@@ -379,6 +427,29 @@ Deno.serve(async (req) => {
       pushCategory = 'new_task';
       deepLinkRoute = `/task-connect?tab=shared_tasks&section=shared_with_me&id=${record.entity_id}`;
     } else if (record.entity_type === 'connection') {
+      if (record.entity_id) {
+        const { data: connRow } = await supabaseAdmin
+          .from('tc_connections')
+          .select('id, requester_id, receiver_id, status')
+          .eq('id', record.entity_id)
+          .maybeSingle();
+
+        if (
+          !connRow ||
+          (connRow.requester_id !== record.recipient_id && connRow.receiver_id !== record.recipient_id) ||
+          connRow.status === 'cancelled' ||
+          connRow.status === 'rejected'
+        ) {
+          await supabaseAdmin
+            .from('tc_notifications')
+            .update({ push_status: 'skipped' })
+            .eq('id', record.id);
+          return new Response(JSON.stringify({ skipped: true, reason: 'stale_connection_event' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+      }
       channelId = 'task_connect_alerts';
       pushCategory = 'connection';
       deepLinkRoute = '/task-connect?tab=connections';
@@ -392,7 +463,15 @@ Deno.serve(async (req) => {
       .eq('platform', 'android_fcm')
       .eq('is_active', true);
 
-    if (tokensErr || !tokens || tokens.length === 0) {
+    if (tokensErr) {
+      await supabaseAdmin
+        .from('tc_notifications')
+        .update({ push_status: 'failed' })
+        .eq('id', record.id);
+      throw tokensErr;
+    }
+
+    if (!tokens || tokens.length === 0) {
       await supabaseAdmin
         .from('tc_notifications')
         .update({ push_status: 'skipped' })

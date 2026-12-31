@@ -22,11 +22,7 @@ import { useResolvedMediaUrl } from '../journal/MediaScrapbook';
 import { StickerBoardDisplay, StickerDrawer } from '../journal/StickerKit';
 import { Modal } from '../ui/Modal';
 import { formatEntryDate, todayISO } from '../../utils/date';
-import {
-  dataUrlToPngFile,
-  renderFriendLetterImages,
-  type RenderedLetterPage,
-} from '../../utils/letterImageRenderer';
+import type { RenderedLetterPage } from '../../utils/letterImageRenderer';
 import type {
   FriendLetter,
   FriendLetterForm,
@@ -55,7 +51,7 @@ function FriendPhotoThumb({
 
   return (
     <div className="ed-letter-photo-frame">
-      <img src={url} alt={item.name || 'Letter photo'} />
+      <img src={url} alt={item.name || 'Letter photo'} loading="lazy" decoding="async" />
       {editable && onRemove && (
         <button
           type="button"
@@ -82,9 +78,18 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
   const { showToast } = useToast();
 
   const [activeTab, setActiveTab] = useState<LetterTab>('future');
-  const [futureLetters, setFutureLetters] = useState<FutureLetter[]>([]);
-  const [friendLetters, setFriendLetters] = useState<FriendLetter[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [futureLetters, setFutureLetters] = useState<FutureLetter[]>(() =>
+    user ? lettersService.getCachedFutureLetters(user.id) : []
+  );
+  const [friendLetters, setFriendLetters] = useState<FriendLetter[]>(() =>
+    user ? lettersService.getCachedFriendLetters(user.id) : []
+  );
+  const [loading, setLoading] = useState(() =>
+    user
+      ? lettersService.getCachedFutureLetters(user.id).length === 0 &&
+        lettersService.getCachedFriendLetters(user.id).length === 0
+      : true
+  );
 
   // Future Me mode (permanently read-only after saving)
   const [futureMode, setFutureMode] = useState<'list' | 'write' | 'read'>('list');
@@ -144,6 +149,7 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
 
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
+        const { dataUrlToPngFile } = await import('../../utils/letterImageRenderer');
         const files = await Promise.all(
           pages.map((p) => dataUrlToPngFile(p.dataUrl, p.fileName))
         );
@@ -171,6 +177,7 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
     if (sharingLetterId) return;
     setSharingLetterId(letter.id);
     try {
+      const { renderFriendLetterImages } = await import('../../utils/letterImageRenderer');
       const rendered = await renderFriendLetterImages(letter);
       if (!rendered.pages.length) {
         showToast('Could not generate letter image.', 'error');
@@ -221,13 +228,17 @@ export function LettersSection({ compact = false, onSeeAllClick }: LettersSectio
     );
   };
 
-  const loadLetters = async () => {
+  const loadLetters = async (force = false) => {
     if (!user) return;
-    setLoading(true);
+    const cachedFuture = lettersService.getCachedFutureLetters(user.id);
+    const cachedFriend = lettersService.getCachedFriendLetters(user.id);
+    if (cachedFuture.length > 0) setFutureLetters(cachedFuture);
+    if (cachedFriend.length > 0) setFriendLetters(cachedFriend);
+    if (cachedFuture.length === 0 && cachedFriend.length === 0) setLoading(true);
     try {
       const [fl, frl] = await Promise.all([
-        lettersService.getFutureLetters(user.id),
-        lettersService.getFriendLetters(user.id),
+        lettersService.getFutureLetters(user.id, force),
+        lettersService.getFriendLetters(user.id, force),
       ]);
       setFutureLetters(fl);
       setFriendLetters(frl);

@@ -9,6 +9,12 @@ import type {
 
 const DATES_CACHE_PREFIX = 'studyspace_important_dates_v1_';
 const BUCKET_CACHE_PREFIX = 'studyspace_bucket_list_v1_';
+const MEMORY_TTL_MS = 30_000;
+
+const datesFreshAt = new Map<string, number>();
+const bucketFreshAt = new Map<string, number>();
+const datesInFlight = new Map<string, Promise<ImportantDateItem[]>>();
+const bucketInFlight = new Map<string, Promise<BucketListItem[]>>();
 
 function readLocal<T>(key: string): T[] {
   try {
@@ -83,31 +89,56 @@ export function getNextOccurrenceInfo(item: ImportantDateItem): {
 export const bucketService = {
   // ─── Important Dates ──────────────────────────────────────
 
-  async getImportantDates(userId: string): Promise<ImportantDateItem[]> {
+  getCachedImportantDates(userId: string): ImportantDateItem[] {
+    return readLocal<ImportantDateItem>(`${DATES_CACHE_PREFIX}${userId}`);
+  },
+
+  getCachedBucketItems(userId: string): BucketListItem[] {
+    return readLocal<BucketListItem>(`${BUCKET_CACHE_PREFIX}${userId}`).sort((a, b) =>
+      b.created_at.localeCompare(a.created_at)
+    );
+  },
+
+  async getImportantDates(userId: string, force = false): Promise<ImportantDateItem[]> {
     const cacheKey = `${DATES_CACHE_PREFIX}${userId}`;
     const local = readLocal<ImportantDateItem>(cacheKey);
-
-    try {
-      const { data, error } = await supabase
-        .from('important_dates')
-        .select('*')
-        .eq('user_id', userId)
-        .order('date', { ascending: true });
-
-      if (!error && data) {
-        writeLocal(cacheKey, data as ImportantDateItem[]);
-        return data as ImportantDateItem[];
-      }
-    } catch {
-      // fallback to local
+    const freshUntil = (datesFreshAt.get(userId) || 0) + MEMORY_TTL_MS;
+    if (!force && local.length > 0 && Date.now() < freshUntil) {
+      return local;
     }
 
-    return local;
+    const existingReq = datesInFlight.get(userId);
+    if (existingReq) return existingReq;
+
+    const req = (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('important_dates')
+          .select('*')
+          .eq('user_id', userId)
+          .order('date', { ascending: true });
+
+        if (!error && data) {
+          datesFreshAt.set(userId, Date.now());
+          writeLocal(cacheKey, data as ImportantDateItem[]);
+          return data as ImportantDateItem[];
+        }
+      } catch {
+        // fallback to local
+      }
+      return local;
+    })().finally(() => {
+      datesInFlight.delete(userId);
+    });
+
+    datesInFlight.set(userId, req);
+    return req;
   },
 
   async createImportantDate(userId: string, form: ImportantDateForm): Promise<ImportantDateItem> {
     const now = new Date().toISOString();
     const cacheKey = `${DATES_CACHE_PREFIX}${userId}`;
+    datesFreshAt.delete(userId);
 
     const item: ImportantDateItem = {
       id: makeId('dt'),
@@ -158,6 +189,7 @@ export const bucketService = {
   ): Promise<ImportantDateItem> {
     const now = new Date().toISOString();
     const cacheKey = `${DATES_CACHE_PREFIX}${userId}`;
+    datesFreshAt.delete(userId);
     const existing = readLocal<ImportantDateItem>(cacheKey);
     const idx = existing.findIndex((d) => d.id === id);
 
@@ -207,6 +239,7 @@ export const bucketService = {
 
   async deleteImportantDate(userId: string, id: string): Promise<void> {
     const cacheKey = `${DATES_CACHE_PREFIX}${userId}`;
+    datesFreshAt.delete(userId);
     writeLocal(
       cacheKey,
       readLocal<ImportantDateItem>(cacheKey).filter((d) => d.id !== id)
@@ -220,40 +253,56 @@ export const bucketService = {
 
   // ─── My Bucket List ───────────────────────────────────────
 
-  async getBucketItems(userId: string): Promise<BucketListItem[]> {
+  async getBucketItems(userId: string, force = false): Promise<BucketListItem[]> {
     const cacheKey = `${BUCKET_CACHE_PREFIX}${userId}`;
     const local = readLocal<BucketListItem>(cacheKey);
-
-    try {
-      const { data, error } = await supabase
-        .from('bucket_list_items')
-        .select('*')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false });
-
-      if (!error && data) {
-        const localMap = new Map(local.map((b) => [b.id, b]));
-        const merged = (data as BucketListItem[]).map((remote) => {
-          const cached = localMap.get(remote.id);
-          return {
-            ...remote,
-            image_storage_key: remote.image_storage_key || cached?.image_storage_key || null,
-          };
-        });
-        writeLocal(cacheKey, merged);
-        return merged;
-      }
-    } catch {
-      // fallback to local
+    const freshUntil = (bucketFreshAt.get(userId) || 0) + MEMORY_TTL_MS;
+    if (!force && local.length > 0 && Date.now() < freshUntil) {
+      return local.sort((a, b) => b.created_at.localeCompare(a.created_at));
     }
 
-    return local.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const existingReq = bucketInFlight.get(userId);
+    if (existingReq) return existingReq;
+
+    const req = (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('bucket_list_items')
+          .select('*')
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false });
+
+        if (!error && data) {
+          const localMap = new Map(local.map((b) => [b.id, b]));
+          const merged = (data as BucketListItem[]).map((remote) => {
+            const cached = localMap.get(remote.id);
+            return {
+              ...remote,
+              image_storage_key: remote.image_storage_key || cached?.image_storage_key || null,
+            };
+          });
+          bucketFreshAt.set(userId, Date.now());
+          writeLocal(cacheKey, merged);
+          return merged;
+        }
+      } catch {
+        // fallback to local
+      }
+
+      return local.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    })().finally(() => {
+      bucketInFlight.delete(userId);
+    });
+
+    bucketInFlight.set(userId, req);
+    return req;
   },
 
   async createBucketItem(userId: string, form: BucketListForm): Promise<BucketListItem> {
     const now = new Date().toISOString();
     const today = now.slice(0, 10);
     const cacheKey = `${BUCKET_CACHE_PREFIX}${userId}`;
+    bucketFreshAt.delete(userId);
 
     const item: BucketListItem = {
       id: makeId('bl'),
@@ -308,6 +357,7 @@ export const bucketService = {
   ): Promise<BucketListItem> {
     const now = new Date().toISOString();
     const cacheKey = `${BUCKET_CACHE_PREFIX}${userId}`;
+    bucketFreshAt.delete(userId);
     const existing = readLocal<BucketListItem>(cacheKey);
     const idx = existing.findIndex((b) => b.id === id);
 
@@ -363,6 +413,7 @@ export const bucketService = {
 
   async deleteBucketItem(userId: string, id: string): Promise<void> {
     const cacheKey = `${BUCKET_CACHE_PREFIX}${userId}`;
+    bucketFreshAt.delete(userId);
     const existing = readLocal<BucketListItem>(cacheKey);
     const target = existing.find((b) => b.id === id);
     if (target?.image_storage_key) {

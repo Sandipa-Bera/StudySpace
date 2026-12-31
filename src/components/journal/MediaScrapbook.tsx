@@ -90,6 +90,8 @@ function MediaTile({
             src={url}
             alt={item.name || 'Journal memory'}
             className="kj-scrapbook-img"
+            loading="lazy"
+            decoding="async"
             onClick={() => onOpenLightbox(url, item)}
           />
         )}
@@ -339,7 +341,7 @@ export function MediaScrapbook({
             >
               <X size={18} />
             </button>
-            <img src={lightbox.url} alt={lightbox.name} />
+            <img src={lightbox.url} alt={lightbox.name} loading="lazy" decoding="async" />
             <div className="kj-lightbox-caption">{lightbox.name}</div>
           </div>
         </div>
