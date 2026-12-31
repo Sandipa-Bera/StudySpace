@@ -79,7 +79,7 @@ function BucketImagePreview({ item }: { item: BucketListItem }) {
 
   return (
     <div className="ed-dream-thumb">
-      <img src={src} alt={item.title} />
+      <img src={src} alt={item.title} loading="lazy" decoding="async" />
     </div>
   );
 }
@@ -89,9 +89,18 @@ export function BucketListPage() {
   const { showToast } = useToast();
 
   const [section, setSection] = useState<'dates' | 'bucket'>('dates');
-  const [dates, setDates] = useState<ImportantDateItem[]>([]);
-  const [bucketItems, setBucketItems] = useState<BucketListItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [dates, setDates] = useState<ImportantDateItem[]>(() =>
+    user ? bucketService.getCachedImportantDates(user.id) : []
+  );
+  const [bucketItems, setBucketItems] = useState<BucketListItem[]>(() =>
+    user ? bucketService.getCachedBucketItems(user.id) : []
+  );
+  const [loading, setLoading] = useState(() =>
+    user
+      ? bucketService.getCachedImportantDates(user.id).length === 0 &&
+        bucketService.getCachedBucketItems(user.id).length === 0
+      : true
+  );
 
   // Important Date modal
   const [showDateModal, setShowDateModal] = useState(false);
@@ -129,13 +138,17 @@ export function BucketListPage() {
 
   const [saving, setSaving] = useState(false);
 
-  const loadAll = async () => {
+  const loadAll = async (force = false) => {
     if (!user) return;
-    setLoading(true);
+    const cachedDates = bucketService.getCachedImportantDates(user.id);
+    const cachedBucket = bucketService.getCachedBucketItems(user.id);
+    if (cachedDates.length > 0) setDates(cachedDates);
+    if (cachedBucket.length > 0) setBucketItems(cachedBucket);
+    if (cachedDates.length === 0 && cachedBucket.length === 0) setLoading(true);
     try {
       const [dList, bList] = await Promise.all([
-        bucketService.getImportantDates(user.id),
-        bucketService.getBucketItems(user.id),
+        bucketService.getImportantDates(user.id, force),
+        bucketService.getBucketItems(user.id, force),
       ]);
       setDates(dList);
       setBucketItems(bList);

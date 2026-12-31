@@ -62,6 +62,7 @@ interface HabitContextValue {
   loadingHabits: boolean;
   loadingWeekKey: string | null;
   setupError: string;
+  ensureHabitsLoaded: (force?: boolean) => Promise<void>;
   ensureWeekLoaded: (weekStartISO: string, force?: boolean) => Promise<void>;
   refreshAll: (currentWeekStartISO: string) => Promise<void>;
   createHabit: (form: HabitFormData) => Promise<Habit>;
@@ -85,13 +86,50 @@ export function HabitProvider({ children }: { children: React.ReactNode }) {
   const [setupError, setSetupError] = useState('');
 
   const hydratedUserRef = useRef<string | null>(null);
+  const loadedHabitsRef = useRef<boolean>(false);
+  const habitsInFlightRef = useRef<Promise<void> | null>(null);
   const loadedWeeksRef = useRef<Set<string>>(new Set());
   const inFlightTogglesRef = useRef<Set<string>>(new Set());
 
-  // Hydrate cached data & load habits once per authenticated session
+  const ensureHabitsLoaded = useCallback(
+    async (force = false) => {
+      if (!user) return;
+      if (!force && loadedHabitsRef.current) return;
+      if (habitsInFlightRef.current) return habitsInFlightRef.current;
+
+      const hasCached = readCachedHabits(user.id).length > 0;
+      if (!hasCached && !loadedHabitsRef.current) {
+        setLoadingHabits(true);
+      }
+      setSetupError('');
+
+      const req = habitService
+        .getHabits(user.id)
+        .then((list) => {
+          loadedHabitsRef.current = true;
+          setHabits(list);
+          writeCachedHabits(user.id, list);
+        })
+        .catch((err) => {
+          setSetupError(err instanceof Error ? err.message : 'Failed to load habits.');
+        })
+        .finally(() => {
+          setLoadingHabits(false);
+          habitsInFlightRef.current = null;
+        });
+
+      habitsInFlightRef.current = req;
+      return req;
+    },
+    [user]
+  );
+
+  // Hydrate cached data synchronously & warm habits only during idle (or when HabitTrackerPage mounts)
   useEffect(() => {
     if (!user) {
       hydratedUserRef.current = null;
+      loadedHabitsRef.current = false;
+      habitsInFlightRef.current = null;
       loadedWeeksRef.current.clear();
       setHabits([]);
       setCompletionsByWeek({});
@@ -101,28 +139,30 @@ export function HabitProvider({ children }: { children: React.ReactNode }) {
 
     if (hydratedUserRef.current === user.id) return;
     hydratedUserRef.current = user.id;
+    loadedHabitsRef.current = false;
 
     const cachedHabits = readCachedHabits(user.id);
     const cachedWeeks = readCachedWeeks(user.id);
     if (cachedHabits.length > 0) setHabits(cachedHabits);
     if (Object.keys(cachedWeeks).length > 0) setCompletionsByWeek(cachedWeeks);
-
-    setLoadingHabits(cachedHabits.length === 0);
     setSetupError('');
 
-    habitService
-      .getHabits(user.id)
-      .then((list) => {
-        setHabits(list);
-        writeCachedHabits(user.id, list);
-      })
-      .catch((err) => {
-        setSetupError(err instanceof Error ? err.message : 'Failed to load habits.');
-      })
-      .finally(() => {
-        setLoadingHabits(false);
-      });
-  }, [user]);
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const idleId = w.requestIdleCallback(() => {
+        ensureHabitsLoaded().catch(() => {});
+      }, { timeout: 3000 });
+      return () => w.cancelIdleCallback?.(idleId);
+    }
+
+    const timer = window.setTimeout(() => {
+      ensureHabitsLoaded().catch(() => {});
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [user, ensureHabitsLoaded]);
 
   const ensureWeekLoaded = useCallback(
     async (weekStartISO: string, force = false) => {
@@ -321,6 +361,7 @@ export function HabitProvider({ children }: { children: React.ReactNode }) {
         loadingHabits,
         loadingWeekKey,
         setupError,
+        ensureHabitsLoaded,
         ensureWeekLoaded,
         refreshAll,
         createHabit,

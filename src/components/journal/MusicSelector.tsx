@@ -101,7 +101,7 @@ export function MusicDisplayCard({ music, editable = false, onRemove }: MusicDis
 
       <div className="kj-music-art">
         {music.artworkUrl ? (
-          <img src={music.artworkUrl} alt={music.title} />
+          <img src={music.artworkUrl} alt={music.title} loading="lazy" decoding="async" />
         ) : (
           <Disc3 size={28} className="kj-vinyl-icon" />
         )}
@@ -376,7 +376,7 @@ export function MusicSelector({ music, onChange }: MusicSelectorProps) {
                     className={`kj-music-result-row${isSelected ? ' selected' : ''}`}
                   >
                     {track.artworkUrl100 ? (
-                      <img src={track.artworkUrl100} alt={track.trackName} />
+                      <img src={track.artworkUrl100} alt={track.trackName} loading="lazy" decoding="async" />
                     ) : (
                       <div className="kj-result-art-fallback">
                         <Music size={16} />

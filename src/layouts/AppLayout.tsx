@@ -40,6 +40,15 @@ export function AppLayout({ children }: AppLayoutProps) {
 
   useEffect(() => {
     if (!user?.id) return;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleRefresh = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        refreshUnread();
+      }, 350);
+    };
+
     refreshUnread();
 
     const channel = supabase
@@ -47,22 +56,14 @@ export function AppLayout({ children }: AppLayoutProps) {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'tc_messages' },
-        () => {
-          refreshUnread();
-        }
+        scheduleRefresh
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'tc_conversations' },
-        () => {
-          refreshUnread();
-        }
+        scheduleRefresh
       )
-      .subscribe((status) => {
-        if (status === 'SUBSCRIBED') {
-          refreshUnread();
-        }
-      });
+      .subscribe();
 
     const onResume = () => {
       if (document.visibilityState === 'visible') refreshUnread();
@@ -71,6 +72,7 @@ export function AppLayout({ children }: AppLayoutProps) {
     document.addEventListener('visibilitychange', onResume);
 
     return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
       window.removeEventListener('online', refreshUnread);
       document.removeEventListener('visibilitychange', onResume);
       supabase.removeChannel(channel);

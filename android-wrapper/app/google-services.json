@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "852129139848",
+    "project_id": "myjournals-699be",
+    "storage_bucket": "myjournals-699be.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:852129139848:android:d74054d553982b9f83a33d",
+        "android_client_info": {
+          "package_name": "com.studyspace.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAjEoceW9TKkC25bgjW2A8d9qN6pW-WNss"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

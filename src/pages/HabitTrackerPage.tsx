@@ -67,6 +67,7 @@ export function HabitTrackerPage() {
     loadingHabits,
     loadingWeekKey,
     setupError,
+    ensureHabitsLoaded,
     ensureWeekLoaded,
     refreshAll,
     createHabit,
@@ -99,9 +100,10 @@ export function HabitTrackerPage() {
 
   useEffect(() => {
     if (user) {
+      ensureHabitsLoaded();
       ensureWeekLoaded(weekStartISO);
     }
-  }, [user, weekStartISO, ensureWeekLoaded]);
+  }, [user, weekStartISO, ensureHabitsLoaded, ensureWeekLoaded]);
 
   const weekCompletions = useMemo(
     () => completionsByWeek[weekStartISO] || [],

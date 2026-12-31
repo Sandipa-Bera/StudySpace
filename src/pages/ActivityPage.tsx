@@ -1,14 +1,18 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
-import { getUserActivity } from '../services/activity.service';
+import { getCachedUserActivity, getUserActivity } from '../services/activity.service';
 import { LoadingState } from '../components/ui/LoadingState';
 import { Clock, CheckCircle, Edit, Star, Trash2, Plus, Play, Pause } from 'lucide-react';
 import type { ActivityLog } from '../types';
 
 export function ActivityPage() {
   const { user } = useAuth();
-  const [activities, setActivities] = useState<ActivityLog[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [activities, setActivities] = useState<ActivityLog[]>(() =>
+    user ? getCachedUserActivity(user.id) : []
+  );
+  const [loading, setLoading] = useState(() =>
+    user ? getCachedUserActivity(user.id).length === 0 : true
+  );
 
   useEffect(() => {
     if (user) loadActivities();
@@ -16,7 +20,13 @@ export function ActivityPage() {
 
   const loadActivities = async () => {
     if (!user) return;
-    setLoading(true);
+    const cached = getCachedUserActivity(user.id);
+    if (cached.length > 0) {
+      setActivities(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     try {
       const data = await getUserActivity(user.id, 50);
       setActivities(data);

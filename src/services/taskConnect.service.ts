@@ -39,19 +39,74 @@ function formatTcError(err: unknown, fallback: string): Error {
   return new Error(msg || e?.details || fallback);
 }
 
+const PROFILE_CACHE_TTL_MS = 5 * 60_000;
+const profileCache = new Map<string, { profile: TcUserProfile; fetchedAt: number }>();
+const profileInFlight = new Map<string, Promise<TcUserProfile | undefined>>();
+
+const UNREAD_COUNT_TTL_MS = 2_000;
+const unreadCountCache = new Map<string, { count: number; fetchedAt: number }>();
+const unreadCountInFlight = new Map<string, Promise<number>>();
+
 async function fetchProfilesMap(userIds: string[]): Promise<Map<string, TcUserProfile>> {
   const unique = Array.from(new Set(userIds.filter(Boolean)));
   const map = new Map<string, TcUserProfile>();
   if (unique.length === 0) return map;
 
-  const { data, error } = await supabase.rpc('tc_get_related_profiles', {
-    target_ids: unique,
-  });
+  const now = Date.now();
+  const missingIds: string[] = [];
+  const pendingPromises: Promise<void>[] = [];
 
-  if (!error && Array.isArray(data)) {
-    for (const row of data as TcUserProfile[]) {
-      map.set(row.id, row);
+  for (const id of unique) {
+    const cached = profileCache.get(id);
+    if (cached && now - cached.fetchedAt < PROFILE_CACHE_TTL_MS) {
+      map.set(id, cached.profile);
+      continue;
     }
+    const existingReq = profileInFlight.get(id);
+    if (existingReq) {
+      pendingPromises.push(
+        existingReq.then((prof) => {
+          if (prof) map.set(id, prof);
+        })
+      );
+    } else {
+      missingIds.push(id);
+    }
+  }
+
+  if (missingIds.length > 0) {
+    const batchPromise = (async () => {
+      const resolved = new Map<string, TcUserProfile>();
+      const { data, error } = await supabase.rpc('tc_get_related_profiles', {
+        target_ids: missingIds,
+      });
+      if (!error && Array.isArray(data)) {
+        const ts = Date.now();
+        for (const row of data as TcUserProfile[]) {
+          profileCache.set(row.id, { profile: row, fetchedAt: ts });
+          resolved.set(row.id, row);
+        }
+      }
+      return resolved;
+    })();
+
+    for (const id of missingIds) {
+      const itemPromise = batchPromise
+        .then((resolved) => resolved.get(id))
+        .finally(() => {
+          profileInFlight.delete(id);
+        });
+      profileInFlight.set(id, itemPromise);
+      pendingPromises.push(
+        itemPromise.then((prof) => {
+          if (prof) map.set(id, prof);
+        })
+      );
+    }
+  }
+
+  if (pendingPromises.length > 0) {
+    await Promise.all(pendingPromises);
   }
   return map;
 }
@@ -975,25 +1030,43 @@ export const taskConnectService = {
   },
 
   async getTotalUnreadMessagesCount(userId: string): Promise<number> {
-    const { data: convs, error: convErr } = await supabase
-      .from('tc_conversations')
-      .select('id')
-      .or(`participant_a.eq.${userId},participant_b.eq.${userId}`);
+    const cached = unreadCountCache.get(userId);
+    if (cached && Date.now() - cached.fetchedAt < UNREAD_COUNT_TTL_MS) {
+      return cached.count;
+    }
+    const existing = unreadCountInFlight.get(userId);
+    if (existing) return existing;
 
-    if (convErr || !convs || convs.length === 0) return 0;
+    const req = (async () => {
+      const { data: convs, error: convErr } = await supabase
+        .from('tc_conversations')
+        .select('id')
+        .or(`participant_a.eq.${userId},participant_b.eq.${userId}`);
 
-    const { count, error } = await supabase
-      .from('tc_messages')
-      .select('id', { count: 'exact', head: true })
-      .in(
-        'conversation_id',
-        (convs as { id: string }[]).map((c) => c.id)
-      )
-      .neq('sender_id', userId)
-      .is('read_at', null);
+      if (convErr || !convs || convs.length === 0) {
+        unreadCountCache.set(userId, { count: 0, fetchedAt: Date.now() });
+        return 0;
+      }
 
-    if (error) return 0;
-    return count || 0;
+      const { count, error } = await supabase
+        .from('tc_messages')
+        .select('id', { count: 'exact', head: true })
+        .in(
+          'conversation_id',
+          (convs as { id: string }[]).map((c) => c.id)
+        )
+        .neq('sender_id', userId)
+        .is('read_at', null);
+
+      const finalCount = error ? 0 : count || 0;
+      unreadCountCache.set(userId, { count: finalCount, fetchedAt: Date.now() });
+      return finalCount;
+    })().finally(() => {
+      unreadCountInFlight.delete(userId);
+    });
+
+    unreadCountInFlight.set(userId, req);
+    return req;
   },
 
   // ─── 5. In-App Notifications & Preferences ─────────────────

@@ -478,7 +478,7 @@ export function JournalReaderView({
             >
               <X size={18} />
             </button>
-            <img src={lightbox.url} alt={lightbox.name} />
+            <img src={lightbox.url} alt={lightbox.name} loading="lazy" decoding="async" />
             <div className="kj-lightbox-caption">{lightbox.name}</div>
           </div>
         </div>

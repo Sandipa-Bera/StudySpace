@@ -5,12 +5,15 @@ import {
   Mail,
   CalendarHeart,
   CalendarCheck2,
+  Palette,
+  Video,
   Users,
   Settings,
   LogOut,
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
+import { prefetchRoute } from '../../utils/routePrefetch';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Home', icon: Home },
@@ -18,6 +21,8 @@ const NAV_ITEMS = [
   { to: '/letters', label: 'Letters', icon: Mail },
   { to: '/bucket-list', label: 'Bucket List', icon: CalendarHeart },
   { to: '/habits', label: 'Habit Tracker', icon: CalendarCheck2 },
+  { to: '/days-in-colours', label: 'Days in Colours', icon: Palette },
+  { to: '/video-diary', label: 'Video Diary', icon: Video },
   { to: '/task-connect', label: 'Task Connect', icon: Users },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
@@ -49,6 +54,9 @@ export function Sidebar({ taskConnectUnreadCount = 0 }: { taskConnectUnreadCount
             to={to}
             end={to === '/'}
             className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}
+            onMouseEnter={() => prefetchRoute(to)}
+            onFocus={() => prefetchRoute(to)}
+            onTouchStart={() => prefetchRoute(to)}
           >
             <Icon />
             <span>{label}</span>
