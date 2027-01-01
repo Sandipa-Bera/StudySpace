@@ -4,7 +4,6 @@ import { AuthProvider, useAuth } from './hooks/useAuth';
 import { ThemeProvider } from './hooks/useTheme';
 import { ToastProvider } from './hooks/useToast';
 import { JournalProvider } from './context/JournalContext';
-import { HabitProvider } from './context/HabitContext';
 import { LoadingState } from './components/ui/LoadingState';
 import { AppLayout } from './layouts/AppLayout';
 import {
@@ -18,10 +17,8 @@ const ResetPasswordPage = lazy(routeLoaders.resetPassword);
 const DashboardPage = lazy(routeLoaders.dashboard);
 const JournalPage = lazy(routeLoaders.journal);
 const LettersPage = lazy(routeLoaders.letters);
-const BucketListPage = lazy(routeLoaders.bucketList);
-const HabitTrackerPage = lazy(routeLoaders.habits);
 const DaysInColoursPage = lazy(routeLoaders.daysInColours);
-const VideoDiaryPage = lazy(routeLoaders.videoDiary);
+const VideoJournalPage = lazy(routeLoaders.videoJournal);
 const TaskConnectPage = lazy(routeLoaders.taskConnect);
 const ActivityPage = lazy(routeLoaders.activity);
 const SettingsPage = lazy(routeLoaders.settings);
@@ -139,10 +136,9 @@ function AppRoutes() {
           <Route path="/" element={<DashboardPage />} />
           <Route path="/journal" element={<JournalPage />} />
           <Route path="/letters" element={<LettersPage />} />
-          <Route path="/bucket-list" element={<BucketListPage />} />
-          <Route path="/habits" element={<HabitTrackerPage />} />
           <Route path="/days-in-colours" element={<DaysInColoursPage />} />
-          <Route path="/video-diary" element={<VideoDiaryPage />} />
+          <Route path="/video-journal" element={<VideoJournalPage />} />
+          <Route path="/video-diary" element={<Navigate to="/video-journal" replace />} />
           <Route path="/task-connect" element={<TaskConnectPage />} />
           <Route path="/activity" element={<ActivityPage />} />
           <Route path="/settings" element={<SettingsPage />} />
@@ -162,9 +158,7 @@ export default function App() {
         <ThemeProvider>
           <ToastProvider>
             <JournalProvider>
-              <HabitProvider>
-                <AppRoutes />
-              </HabitProvider>
+              <AppRoutes />
             </JournalProvider>
           </ToastProvider>
         </ThemeProvider>

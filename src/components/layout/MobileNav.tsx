@@ -1,15 +1,13 @@
 import { NavLink } from 'react-router-dom';
-import { Home, BookMarked, Mail, CalendarHeart, CalendarCheck2, Palette, Video, Users, Settings } from 'lucide-react';
+import { Home, BookMarked, Mail, Palette, Video, Users, Settings } from 'lucide-react';
 import { prefetchRoute } from '../../utils/routePrefetch';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Home', icon: Home },
   { to: '/journal', label: 'Journal', icon: BookMarked },
   { to: '/letters', label: 'Letters', icon: Mail },
-  { to: '/bucket-list', label: 'Bucket', icon: CalendarHeart },
-  { to: '/habits', label: 'Habits', icon: CalendarCheck2 },
   { to: '/days-in-colours', label: 'Colours', icon: Palette },
-  { to: '/video-diary', label: 'Videos', icon: Video },
+  { to: '/video-journal', label: 'Videos', icon: Video },
   { to: '/task-connect', label: 'Connect', icon: Users },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];

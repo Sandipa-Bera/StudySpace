@@ -17,7 +17,6 @@ function getSectionFromPath(pathname: string): AppSectionKey {
   if (pathname === '/') return 'home';
   if (pathname.startsWith('/journal')) return 'journal';
   if (pathname.startsWith('/letters')) return 'letters';
-  if (pathname.startsWith('/bucket-list')) return 'bucket';
   return 'global';
 }
 
