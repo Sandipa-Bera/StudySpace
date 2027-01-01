@@ -17,7 +17,6 @@ const SECTION_TARGETS: { key: AppSectionKey; label: string }[] = [
   { key: 'home', label: 'Home' },
   { key: 'journal', label: 'Journal' },
   { key: 'letters', label: 'Letters' },
-  { key: 'bucket', label: 'Bucket List' },
 ];
 
 const CATEGORIES: ('All' | BackgroundCategory)[] = [

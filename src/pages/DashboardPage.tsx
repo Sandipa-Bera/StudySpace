@@ -1,52 +1,21 @@
-import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BookMarked, CalendarHeart, Plus, Sparkles } from 'lucide-react';
+import { BookMarked, Plus } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useJournal } from '../context/JournalContext';
-import { bucketService, getNextOccurrenceInfo } from '../services/bucket.service';
 import { LettersSection } from '../components/letters/LettersSection';
 import { getGreeting } from '../utils/greeting';
 import { formatShortDate } from '../utils/date';
 import { resolveMoodDisplay } from '../components/journal/moodConstants';
-import type { BucketListItem, ImportantDateItem } from '../types';
 
 export function DashboardPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const { entries } = useJournal();
 
-  const [dates, setDates] = useState<ImportantDateItem[]>(() =>
-    user ? bucketService.getCachedImportantDates(user.id) : []
-  );
-  const [dreams, setDreams] = useState<BucketListItem[]>(() =>
-    user ? bucketService.getCachedBucketItems(user.id) : []
-  );
-
   const displayName =
     (user as { user_metadata?: { display_name?: string } } | null)?.user_metadata?.display_name ||
     user?.email?.split('@')[0] ||
     'friend';
-
-  useEffect(() => {
-    if (!user) return;
-    const cachedDates = bucketService.getCachedImportantDates(user.id);
-    const cachedDreams = bucketService.getCachedBucketItems(user.id);
-    if (cachedDates.length > 0) setDates(cachedDates);
-    if (cachedDreams.length > 0) setDreams(cachedDreams);
-
-    let active = true;
-    Promise.all([
-      bucketService.getImportantDates(user.id).catch(() => cachedDates),
-      bucketService.getBucketItems(user.id).catch(() => cachedDreams),
-    ]).then(([dList, bList]) => {
-      if (!active) return;
-      setDates(dList);
-      setDreams(bList);
-    });
-    return () => {
-      active = false;
-    };
-  }, [user]);
 
   const todayFormatted = new Date().toLocaleDateString('en-US', {
     weekday: 'long',
@@ -55,13 +24,6 @@ export function DashboardPage() {
   });
 
   const latestEntries = entries.slice(0, 2);
-  const upcomingDates = dates
-    .map((item) => ({ item, occ: getNextOccurrenceInfo(item) }))
-    .filter((x) => !x.occ.isPast)
-    .sort((a, b) => a.occ.daysUntil - b.occ.daysUntil)
-    .slice(0, 3);
-
-  const nextDream = dreams.find((d) => !d.is_completed) || null;
 
   return (
     <div className="ed-home-page">
@@ -80,7 +42,7 @@ export function DashboardPage() {
               {getGreeting()}, <span className="ed-greeting-name">{displayName}.</span>
             </h1>
             <p className="ed-greeting-whisper">
-              Take a quiet breath — write a page, leave a letter for later, or look at what's ahead.
+              Take a quiet breath — write a page or leave a letter for later.
             </p>
           </div>
 
@@ -124,13 +86,6 @@ export function DashboardPage() {
             onClick={() => navigate('/journal?new=1')}
           >
             <Plus size={15} /> Write in Journal
-          </button>
-          <button
-            type="button"
-            className="ed-subtle-link-btn"
-            onClick={() => navigate('/bucket-list')}
-          >
-            <CalendarHeart size={14} /> Bucket List &amp; Dates
           </button>
         </div>
       </header>
@@ -195,68 +150,6 @@ export function DashboardPage() {
               </div>
             )}
           </div>
-
-          {/* Upcoming Important Dates */}
-          <div className="ed-margin-block">
-            <div className="ed-margin-header">
-              <span className="ed-margin-title">
-                <CalendarHeart size={14} /> On the Horizon
-              </span>
-              <button
-                type="button"
-                className="ed-text-link"
-                onClick={() => navigate('/bucket-list')}
-              >
-                Open
-              </button>
-            </div>
-
-            {upcomingDates.length === 0 ? (
-              <p className="ed-margin-empty">
-                Save birthdays, anniversaries, and plans in Important Dates.
-              </p>
-            ) : (
-              <div className="ed-horizon-list">
-                {upcomingDates.map(({ item, occ }) => (
-                  <div
-                    key={item.id}
-                    className="ed-horizon-row"
-                    onClick={() => navigate('/bucket-list')}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => e.key === 'Enter' && navigate('/bucket-list')}
-                  >
-                    <span className="ed-horizon-title">{item.title}</span>
-                    <span className="ed-horizon-days">
-                      {occ.daysUntil === 0
-                        ? 'Today'
-                        : occ.daysUntil === 1
-                        ? 'Tomorrow'
-                        : `${occ.daysUntil}d`}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* One Dream Reminder */}
-          {nextDream && (
-            <div className="ed-margin-block dream-whisper">
-              <div className="ed-margin-header">
-                <span className="ed-margin-title">
-                  <Sparkles size={14} /> A Dream on Your List
-                </span>
-              </div>
-              <button
-                type="button"
-                className="ed-dream-whisper-btn"
-                onClick={() => navigate('/bucket-list')}
-              >
-                “{nextDream.title}”
-              </button>
-            </div>
-          )}
         </aside>
       </div>
     </div>

@@ -30,6 +30,6 @@ export interface AuthUser {
 export * from './journal.types';
 export * from './diary.types';
 export * from './taskConnect.types';
-export * from './habit.types';
 export * from './dayColors.types';
-export * from './videoDiary.types';
+export * from './consistency.types';
+export * from './videoJournal.types';

@@ -15,6 +15,7 @@ import { useToast } from '../hooks/useToast';
 import { dayColorsService } from '../services/dayColors.service';
 import { Modal } from '../components/ui/Modal';
 import { LoadingState } from '../components/ui/LoadingState';
+import { ConsistencyTrackerSection } from '../components/colours/ConsistencyTrackerSection';
 import type { DayColour, DayColourEntry } from '../types';
 
 const WEEKDAYS_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -244,25 +245,13 @@ export function DaysInColoursPage() {
   return (
     <div className="ed-page-wrap dc-page">
       {/* ── Editorial Page Header ─────────────────────────────── */}
-      <header className="ed-page-intro dc-page-header">
+        <header className="ed-page-intro dc-page-header">
         <div>
-          <span className="ed-eyebrow">Daily Colour Journal</span>
+          <span className="ed-eyebrow">Daily Colour &amp; Consistency Journal</span>
           <h1 className="ed-page-title">My Days in Colours</h1>
           <p className="ed-page-lead">
-            Look back at your months and year at a glance — one soft shade for every day.
+            Track your good &amp; bad days alongside your daily goal consistency — independently in one place.
           </p>
-        </div>
-
-        {/* Simple Two-Colour Legend */}
-        <div className="dc-legend" aria-label="Colour legend">
-          <span className="dc-legend-item">
-            <span className="dc-swatch dc-swatch-green" aria-hidden="true" />
-            <span>Green – Good Day</span>
-          </span>
-          <span className="dc-legend-item">
-            <span className="dc-swatch dc-swatch-red" aria-hidden="true" />
-            <span>Red – Not a Good Day</span>
-          </span>
         </div>
       </header>
 
@@ -279,6 +268,39 @@ export function DaysInColoursPage() {
           </button>
         </div>
       )}
+
+      {/* ── Quick Subsection Links ────────────────────────────── */}
+      <nav className="dc-subsection-nav" aria-label="Color section subsections">
+        <a href="#good-bad-days" className="dc-subnav-pill">
+          A. Good Days / Bad Days
+        </a>
+        <a href="#consistency-tracker" className="dc-subnav-pill">
+          B. Consistency Tracker
+        </a>
+      </nav>
+
+      {/* ══ SUBSECTION A: GOOD DAYS / BAD DAYS ══════════════════ */}
+      <section
+        id="good-bad-days"
+        className="dc-subsection-block"
+        aria-label="Good Days and Bad Days"
+      >
+        <div className="dc-subsection-heading-row">
+          <div>
+            <span className="ed-eyebrow">Subsection A · Daily Mood</span>
+            <h2 className="dc-subsection-title">Good Days / Bad Days</h2>
+          </div>
+          <div className="dc-legend" aria-label="Good and bad day colour legend">
+            <span className="dc-legend-item">
+              <span className="dc-swatch dc-swatch-green" aria-hidden="true" />
+              <span>Green – Good Day</span>
+            </span>
+            <span className="dc-legend-item">
+              <span className="dc-swatch dc-swatch-red" aria-hidden="true" />
+              <span>Red – Not a Good Day</span>
+            </span>
+          </div>
+        </div>
 
       {/* ── Today Quick Check-In Strip ────────────────────────── */}
       <section className="dc-today-strip" aria-label="Today's check-in">
@@ -617,6 +639,13 @@ export function DaysInColoursPage() {
           </p>
         </section>
       )}
+
+      </section>
+
+      <hr className="dc-subsection-divider" />
+
+      {/* ══ SUBSECTION B: CONSISTENCY TRACKER ═══════════════════ */}
+      <ConsistencyTrackerSection />
 
       {/* ── Compact Date Colour Selection Modal ───────────────── */}
       {editingDateISO && (

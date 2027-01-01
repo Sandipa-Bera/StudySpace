@@ -7,7 +7,7 @@ export type BackgroundCategory =
   | 'Cozy Seasonal'
   | 'Minimalist';
 
-export type AppSectionKey = 'global' | 'home' | 'journal' | 'letters' | 'bucket';
+export type AppSectionKey = 'global' | 'home' | 'journal' | 'letters';
 
 export interface BackgroundPreset {
   id: string;
