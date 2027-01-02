@@ -4,8 +4,8 @@ export interface ConsistencyGoal {
   id: string;
   user_id: string;
   name: string;
-  target_year: number;
-  target_month: number; // 1..12
+  target_year?: number | null;
+  target_month?: number | null;
   created_at: string;
   updated_at: string;
 }
