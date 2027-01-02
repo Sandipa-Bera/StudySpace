@@ -86,8 +86,6 @@ export const consistencyService = {
             .from('consistency_goals')
             .select('id, user_id, name, target_year, target_month, created_at, updated_at')
             .eq('user_id', userId)
-            .order('target_year', { ascending: false })
-            .order('target_month', { ascending: true })
             .order('created_at', { ascending: true }),
           supabase
             .from('consistency_daily_logs')
@@ -102,7 +100,7 @@ export const consistencyService = {
             return {
               ...cached,
               setupWarning:
-                'Database tables for Consistency Tracker are not created yet. Run supabase/consistency_tracker_migration.sql in your Supabase SQL Editor to sync across devices.',
+                'Consistency Tracker database tables are not created yet. Run supabase/monthly_consistency_tracker_migration.sql in your Supabase SQL Editor to sync across devices.',
             };
           }
           console.warn('[consistencyService] load warning:', err?.message);
@@ -128,27 +126,26 @@ export const consistencyService = {
     return req;
   },
 
-  async createGoal(
+  async createEntry(
     userId: string,
-    name: string,
-    targetYear: number,
-    targetMonth: number
+    name: string
   ): Promise<{ goal: ConsistencyGoal; warning?: string }> {
     const cleanName = name.trim();
-    if (!cleanName) throw new Error('Goal/Habit name is required.');
+    if (!cleanName) throw new Error('Entry name is required.');
 
     freshAt.delete(userId);
-    const now = new Date().toISOString();
+    const now = new Date();
+    const nowISO = now.toISOString();
     const localId = makeLocalId('cg');
 
     const optimistic: ConsistencyGoal = {
       id: localId,
       user_id: userId,
       name: cleanName,
-      target_year: targetYear,
-      target_month: targetMonth,
-      created_at: now,
-      updated_at: now,
+      target_year: now.getFullYear(),
+      target_month: now.getMonth() + 1,
+      created_at: nowISO,
+      updated_at: nowISO,
     };
 
     const existing = readJson<ConsistencyGoal>(`${GOALS_CACHE_PREFIX}${userId}`);
@@ -161,8 +158,8 @@ export const consistencyService = {
           id: localId,
           user_id: userId,
           name: cleanName,
-          target_year: targetYear,
-          target_month: targetMonth,
+          target_year: optimistic.target_year,
+          target_month: optimistic.target_month,
         })
         .select('id, user_id, name, target_year, target_month, created_at, updated_at')
         .single();
@@ -181,38 +178,38 @@ export const consistencyService = {
         return {
           goal: optimistic,
           warning:
-            'Saved locally. Run supabase/consistency_tracker_migration.sql in Supabase SQL Editor to persist across devices.',
+            'Saved locally. Run supabase/monthly_consistency_tracker_migration.sql in Supabase SQL Editor to persist across devices.',
         };
       }
       if (error) {
         return { goal: optimistic, warning: error.message };
       }
     } catch {
-      // Offline local fallback already written
+      // Offline local fallback already saved
     }
 
     return { goal: optimistic };
   },
 
-  async renameGoal(userId: string, goalId: string, newName: string): Promise<ConsistencyGoal> {
+  async renameEntry(userId: string, entryId: string, newName: string): Promise<ConsistencyGoal> {
     const cleanName = newName.trim();
-    if (!cleanName) throw new Error('Goal name cannot be empty.');
+    if (!cleanName) throw new Error('Entry name cannot be empty.');
     freshAt.delete(userId);
 
     const existing = readJson<ConsistencyGoal>(`${GOALS_CACHE_PREFIX}${userId}`);
     const now = new Date().toISOString();
     const updatedList = existing.map((g) =>
-      g.id === goalId ? { ...g, name: cleanName, updated_at: now } : g
+      g.id === entryId ? { ...g, name: cleanName, updated_at: now } : g
     );
     writeJson(`${GOALS_CACHE_PREFIX}${userId}`, updatedList);
 
-    const localTarget = updatedList.find((g) => g.id === goalId);
+    const localTarget = updatedList.find((g) => g.id === entryId);
 
     try {
       const { data, error } = await supabase
         .from('consistency_goals')
         .update({ name: cleanName })
-        .eq('id', goalId)
+        .eq('id', entryId)
         .eq('user_id', userId)
         .select('id, user_id, name, target_year, target_month, created_at, updated_at')
         .single();
@@ -222,18 +219,18 @@ export const consistencyService = {
       // ignore offline
     }
 
-    if (!localTarget) throw new Error('Consistency goal not found.');
+    if (!localTarget) throw new Error('Consistency entry not found.');
     return localTarget;
   },
 
-  async deleteGoal(userId: string, goalId: string): Promise<void> {
+  async deleteEntry(userId: string, entryId: string): Promise<void> {
     freshAt.delete(userId);
 
     const nextGoals = readJson<ConsistencyGoal>(`${GOALS_CACHE_PREFIX}${userId}`).filter(
-      (g) => g.id !== goalId
+      (g) => g.id !== entryId
     );
     const nextLogs = readJson<ConsistencyDailyLog>(`${LOGS_CACHE_PREFIX}${userId}`).filter(
-      (l) => l.goal_id !== goalId
+      (l) => l.goal_id !== entryId
     );
     writeJson(`${GOALS_CACHE_PREFIX}${userId}`, nextGoals);
     writeJson(`${LOGS_CACHE_PREFIX}${userId}`, nextLogs);
@@ -242,7 +239,7 @@ export const consistencyService = {
       await supabase
         .from('consistency_goals')
         .delete()
-        .eq('id', goalId)
+        .eq('id', entryId)
         .eq('user_id', userId);
     } catch {
       // ignore offline
@@ -328,7 +325,7 @@ export const consistencyService = {
         return {
           log: optimistic,
           warning:
-            'Saved locally. Run supabase/consistency_tracker_migration.sql in Supabase SQL Editor to persist across devices.',
+            'Saved locally. Run supabase/monthly_consistency_tracker_migration.sql in Supabase SQL Editor to persist across devices.',
         };
       }
       if (error) {
